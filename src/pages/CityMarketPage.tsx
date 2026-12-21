@@ -1,18 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Briefcase, Building2, MapPin, ShieldCheck, Star } from 'lucide-react';
-import { CITY_MARKETS, LANDMARK_PROJECTS } from '../data/sampleData';
+import { LANDMARK_PROJECTS } from '../data/sampleData';
 import { useApp } from '../context/AppContext';
 import { PropertyCard } from '../components/PropertyCard';
 import { PropertyMap } from '../components/PropertyMap';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
+import {
+  citiesMatchStrictly,
+  isClosedOrUnavailableStatus,
+  normalizeVerificationStatus,
+} from '../lib/format';
 
 export const CityMarketPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
-  const { properties, directoryEntities, agents } = useApp();
+  const { publicProperties, cities, directoryEntities, agents } = useApp();
 
   const cityMarket = useMemo(
-    () => CITY_MARKETS.find((c) => c.slug === slug) || CITY_MARKETS[0],
-    [slug]
+    () => cities.find((c) => c.slug === slug) || cities[0],
+    [cities, slug]
   );
 
   const [modeFilter, setModeFilter] = useState<'all' | 'buy' | 'rent'>('all');
@@ -25,13 +31,15 @@ export const CityMarketPage: React.FC = () => {
     setGroupFilter('all');
   }, [slug]);
 
+  const allCityProperties = useMemo(() => {
+    return publicProperties.filter((p) => {
+      if (isClosedOrUnavailableStatus(p.verificationStatus)) return false;
+      return citiesMatchStrictly(cityMarket.name, p.city, p.citySlug);
+    });
+  }, [publicProperties, cityMarket]);
+
   const cityProperties = useMemo(() => {
-    return properties.filter((p) => {
-      if (p.verificationStatus === 'Expired') return false;
-      const matchesCity =
-        p.citySlug === cityMarket.slug ||
-        p.city.toLowerCase() === cityMarket.name.toLowerCase();
-      if (!matchesCity) return false;
+    return allCityProperties.filter((p) => {
       if (modeFilter !== 'all' && p.listingType !== modeFilter) return false;
       if (groupFilter !== 'all' && p.categoryGroup !== groupFilter) return false;
       if (
@@ -43,7 +51,7 @@ export const CityMarketPage: React.FC = () => {
       }
       return true;
     });
-  }, [properties, cityMarket, modeFilter, groupFilter, selectedLocality]);
+  }, [allCityProperties, modeFilter, groupFilter, selectedLocality]);
 
   const cityProjects = useMemo(
     () => LANDMARK_PROJECTS.filter((pr) => pr.citySlug === cityMarket.slug),
@@ -87,7 +95,7 @@ export const CityMarketPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-xs text-[#C6A66B] hover:underline"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            All 12 Indian Markets
+            All {cities.length} Indian Markets
           </Link>
 
           <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
@@ -168,6 +176,8 @@ export const CityMarketPage: React.FC = () => {
 
       {/* Main Content */}
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-12 space-y-16">
+        <NationwideDirectorStrip contextLabel={`${cityMarket.name} Properties`} compact />
+
         {/* Commercial Hubs & Residential Landmarks Directory */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-white border border-[#E9E7E2] p-6">
@@ -266,33 +276,61 @@ export const CityMarketPage: React.FC = () => {
           </div>
 
           {cityProperties.length === 0 ? (
-            <div className="mt-8 bg-white border border-[#E9E7E2] p-12 text-center">
-              <p className="font-serif text-2xl text-[#171717]">
-                No listings match the selected {cityMarket.name} filters.
-              </p>
-              <p className="mt-2 text-sm text-[#5C5C5C]">
-                Clear locality or segment filters, or contact our {cityMarket.name} advisory desk for off-market mandates.
-              </p>
-              <div className="mt-6 flex items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedLocality('');
-                    setModeFilter('all');
-                    setGroupFilter('all');
-                  }}
-                  className="px-5 py-2.5 bg-[#171717] text-[#F8F6F1] text-xs font-medium"
-                >
-                  Reset Filters
-                </button>
-                <Link
-                  to="/contact"
-                  className="px-5 py-2.5 border border-[#171717] text-[#171717] text-xs font-medium"
-                >
-                  Request Mandate
-                </Link>
+            allCityProperties.length > 0 ? (
+              <div className="mt-8 space-y-6">
+                <div className="bg-white border border-[#E9E7E2] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-[0.2em] text-[#A6864C]">
+                      Related Properties in {cityMarket.name} ({allCityProperties.length})
+                    </p>
+                    <p className="mt-1 text-sm text-[#525252]">
+                      Showing available {cityMarket.name} properties related to your selection.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocality('');
+                        setModeFilter('all');
+                        setGroupFilter('all');
+                      }}
+                      className="px-4 py-2 bg-[#171717] text-[#F8F6F1] text-xs font-medium whitespace-nowrap"
+                    >
+                      Reset Filters
+                    </button>
+                    <Link
+                      to="/contact"
+                      className="px-4 py-2 border border-[#171717] text-[#171717] text-xs font-medium whitespace-nowrap"
+                    >
+                      Request Mandate
+                    </Link>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
+                  {allCityProperties.slice(0, 6).map((p) => (
+                    <PropertyCard key={p.id} property={p} />
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="mt-8 bg-white border border-[#E9E7E2] p-12 text-center">
+                <p className="font-serif text-2xl text-[#171717]">
+                  Off-Market Advisory Available in {cityMarket.name}
+                </p>
+                <p className="mt-2 text-sm text-[#5C5C5C]">
+                  Contact our {cityMarket.name} advisory desk for private and upcoming listings.
+                </p>
+                <div className="mt-6 flex items-center justify-center gap-3">
+                  <Link
+                    to="/contact"
+                    className="px-5 py-2.5 bg-[#171717] text-[#F8F6F1] text-xs font-medium"
+                  >
+                    Request Mandate
+                  </Link>
+                </div>
+              </div>
+            )
           ) : (
             <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
               {cityProperties.map((p) => (
@@ -335,13 +373,21 @@ export const CityMarketPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {cityProjects.map((proj) => (
                 <div key={proj.id} className="bg-white border border-[#E9E7E2] p-6">
-                  <p className="font-mono text-[11px] text-[#A6864C] uppercase tracking-[0.16em]">
-                    {proj.developer} · {proj.status}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-[11px] text-[#A6864C] uppercase tracking-[0.16em]">
+                      {proj.projectCategoryLabel || proj.developer} · {proj.status}
+                    </p>
+                    <span className="px-2 py-0.5 bg-[#F8F6F1] border border-[#E9E7E2] font-mono text-[10px] text-[#5C5C5C]">
+                      {normalizeVerificationStatus(proj.verificationStatus)}
+                    </span>
+                  </div>
                   <h3 className="mt-2 font-serif text-2xl">{proj.name}</h3>
                   <p className="mt-1 text-xs text-[#5C5C5C]">{proj.address}</p>
                   <p className="mt-3 text-sm text-[#525252] leading-relaxed">{proj.summary}</p>
-                  <p className="mt-4 font-mono text-xs text-[#171717]">{proj.priceNote}</p>
+                  <p className="mt-4 font-mono text-xs text-[#171717]">
+                    {proj.priceNote}
+                    {proj.reraNumber ? ` · RERA: ${proj.reraNumber}` : ''}
+                  </p>
                 </div>
               ))}
             </div>
@@ -442,7 +488,7 @@ export const CityMarketPage: React.FC = () => {
             Explore Other Indian Markets
           </p>
           <div className="flex flex-wrap gap-2">
-            {CITY_MARKETS.map((c) => (
+            {cities.map((c) => (
               <Link
                 key={c.slug}
                 to={`/city/${c.slug}`}

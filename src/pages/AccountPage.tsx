@@ -15,7 +15,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PropertyCard } from '../components/PropertyCard';
-import { formatBudgetRange, formatINR, formatTimestamp } from '../lib/format';
+import {
+  formatBudgetRange,
+  formatINR,
+  formatPropertyPricing,
+  formatTimestamp,
+  scorePropertiesForRequirement,
+} from '../lib/format';
 
 type AccountTab =
   | 'profile'
@@ -273,29 +279,67 @@ export const AccountPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="bg-white border border-[#E9E7E2] divide-y divide-[#E9E7E2]">
-                  {userRequirements.map((req) => (
-                    <div key={req.id} className="p-6 flex flex-col sm:flex-row justify-between gap-4">
-                      <div className="space-y-1.5">
-                        <p className="font-mono text-xs text-[#A6864C]">
-                          {req.referenceCode} · {req.listingType.toUpperCase()} · {req.city} · Status: {req.status}
-                        </p>
-                        <h3 className="font-serif text-xl font-medium">
-                          {req.category} — {req.localities}
-                        </h3>
-                        <p className="text-xs text-[#5C5C5C]">
-                          Budget: {formatBudgetRange(req.minBudgetInr, req.maxBudgetInr, req.listingType)} · Timeline: {req.timeline}
-                        </p>
-                        {req.notes && <p className="text-xs text-[#525252]">{req.notes}</p>}
+                  {userRequirements.map((req) => {
+                    const matches = scorePropertiesForRequirement(req, properties);
+                    return (
+                      <div key={req.id} className="p-6 space-y-4">
+                        <div className="flex flex-col sm:flex-row justify-between gap-4">
+                          <div className="space-y-1.5">
+                            <p className="font-mono text-xs text-[#A6864C]">
+                              {req.referenceCode} · {req.listingType.toUpperCase()} · {req.city} · Status: {req.status}
+                            </p>
+                            <h3 className="font-serif text-xl font-medium">
+                              {req.category} — {req.localities}
+                            </h3>
+                            <p className="text-xs text-[#5C5C5C]">
+                              Budget: {formatBudgetRange(req.minBudgetInr, req.maxBudgetInr, req.listingType)} · Timeline: {req.timeline}
+                            </p>
+                            {req.notes && <p className="text-xs text-[#525252]">{req.notes}</p>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void deleteClientRequirement(req.id)}
+                            className="self-start px-3 py-1.5 border border-red-200 text-xs text-red-700 hover:bg-red-50"
+                          >
+                            Remove
+                          </button>
+                        </div>
+
+                        {matches.length > 0 && (
+                          <div className="pt-3 border-t border-[#E9E7E2] space-y-2">
+                            <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#A6864C]">
+                              Matched Properties ({matches.length})
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {matches.slice(0, 4).map(({ property: p, matchTier, reasons }) => {
+                                const pr = formatPropertyPricing(p);
+                                return (
+                                  <Link
+                                    key={p.id}
+                                    to={`/property/${p.id}`}
+                                    className="p-3 bg-[#F8F6F1] border border-[#E9E7E2] hover:border-[#171717] flex items-center justify-between gap-3 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-mono text-[10px] uppercase text-[#A6864C] truncate">
+                                        {matchTier} · {reasons.slice(0, 2).join(' · ')}
+                                      </p>
+                                      <p className="font-medium text-[#171717] truncate mt-0.5">{p.title}</p>
+                                      <p className="text-[#5C5C5C] truncate">
+                                        {p.locality}, {p.city}
+                                      </p>
+                                    </div>
+                                    <span className="font-mono font-semibold text-[#171717] shrink-0">
+                                      {pr.primary}
+                                    </span>
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void deleteClientRequirement(req.id)}
-                        className="self-start px-3 py-1.5 border border-red-200 text-xs text-red-700 hover:bg-red-50"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

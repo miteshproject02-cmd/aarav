@@ -1,12 +1,146 @@
 import { Timestamp } from 'firebase/firestore';
-import { ListingType, Property } from '../types';
+import { ListingType, OfficialVerificationStatus, Property } from '../types';
+import { OFFICIAL_DIRECTOR } from '../config/officialContact';
+
+export const ADMIN_PROPERTY_STATUSES: OfficialVerificationStatus[] = [
+  'Draft',
+  'Verification Pending',
+  'Verified',
+  'Published',
+  'Available',
+  'Reserved',
+  'Sold',
+  'Rented',
+  'Unavailable',
+  'Archived',
+  'Price on Request',
+  'Project Information Only',
+];
+
+export const OFFICIAL_VERIFICATION_STATUSES: OfficialVerificationStatus[] = [
+  'Draft',
+  'Verification Pending',
+  'Verified',
+  'Published',
+  'Available',
+  'Reserved',
+  'Sold',
+  'Rented',
+  'Unavailable',
+  'Archived',
+  'Verified Listing',
+  'Availability Confirmed',
+  'Price on Request',
+  'Project Information Only',
+  'Currently Unavailable',
+];
+
+/**
+ * Normalizes legacy and current verification status values into canonical workflow statuses.
+ */
+export function normalizeVerificationStatus(status?: string): OfficialVerificationStatus {
+  const s = (status || '').trim();
+  if (s === 'Draft') return 'Draft';
+  if (s === 'Verified') return 'Verified';
+  if (s === 'Verified Listing') return 'Verified Listing';
+  if (s === 'Published') return 'Published';
+  if (s === 'Available') return 'Available';
+  if (s === 'Availability Confirmed') return 'Availability Confirmed';
+  if (s === 'Reserved') return 'Reserved';
+  if (s === 'Price on Request') return 'Price on Request';
+  if (s === 'Project Information Only') return 'Project Information Only';
+  if (s === 'Sold') return 'Sold';
+  if (s === 'Rented') return 'Rented';
+  if (s === 'Unavailable') return 'Unavailable';
+  if (s === 'Expired' || s === 'Currently Unavailable') return 'Currently Unavailable';
+  if (s === 'Archived') return 'Archived';
+  return 'Verification Pending';
+}
+
+/**
+ * Returns true ONLY when formal verification or live availability confirmation has completed.
+ */
+export function isVerifiedBadgeEligible(status?: string): boolean {
+  const norm = normalizeVerificationStatus(status);
+  return (
+    norm === 'Verified' ||
+    norm === 'Published' ||
+    norm === 'Available' ||
+    norm === 'Verified Listing' ||
+    norm === 'Availability Confirmed'
+  );
+}
+
+/**
+ * Returns true when a listing is expired / closed / unavailable.
+ */
+export function isClosedOrUnavailableStatus(status?: string): boolean {
+  const raw = (status || '').trim();
+  return (
+    raw === 'Expired' ||
+    raw === 'Currently Unavailable' ||
+    raw === 'Unavailable' ||
+    raw === 'Sold' ||
+    raw === 'Rented' ||
+    raw === 'Archived'
+  );
+}
+
+/**
+ * Returns true when a property should be excluded from all public marketplace & city discovery pages.
+ */
+export function isPubliclyHiddenStatus(property: Pick<Property, 'verificationStatus' | 'availability'>): boolean {
+  const v = (property.verificationStatus || '').trim();
+  const a = (property.availability || '').trim();
+  return v === 'Draft' || v === 'Archived' || a === 'Draft' || a === 'Archived';
+}
+
+/**
+ * Enforces supporting verification evidence before marking a property Verified, Published, or Available.
+ */
+export function hasVerificationEvidence(
+  property: Pick<
+    Property,
+    'sourceName' | 'sourceUrl' | 'reraNumber' | 'ownershipDocuments' | 'verificationEvidence'
+  >,
+  notes?: string
+): { valid: boolean; reason?: string } {
+  const sourceName = (property.sourceName || '').trim();
+  const sourceUrl = (property.sourceUrl || '').trim();
+  const rera = (property.reraNumber || '').trim();
+  const docsCount = Array.isArray(property.ownershipDocuments)
+    ? property.ownershipDocuments.filter((d) => d.trim().length > 0).length
+    : 0;
+  const evidence = (property.verificationEvidence || '').trim();
+  const noteText = (notes || '').trim();
+
+  if (sourceName.length < 3) {
+    return {
+      valid: false,
+      reason: 'Supporting source name (e.g., MP RERA Registry, Developer Official Portal, Site Inspection) is required.',
+    };
+  }
+
+  const hasRera = rera.length >= 4 && rera.toLowerCase() !== 'not disclosed';
+  const hasUrl = sourceUrl.startsWith('http://') || sourceUrl.startsWith('https://');
+  const hasEvidenceText = evidence.length >= 8 || noteText.length >= 10;
+
+  if (!hasUrl && !hasRera && docsCount === 0 && !hasEvidenceText) {
+    return {
+      valid: false,
+      reason:
+        'Provide at least one piece of verification evidence: official Source URL, RERA registration number, ownership document reference, or verification audit notes (10+ chars).',
+    };
+  }
+  return { valid: true };
+}
 
 /**
  * Formats Indian Rupee amounts cleanly using Indian numbering system:
- * ₹25,000, ₹50,000, ₹1 Lakh, ₹25 Lakhs, ₹50 Lakhs, ₹1 Crore, ₹100 Crore
+ * ₹25,000, ₹50 lakh, ₹1.25 crore, ₹10 crore, ₹100 crore
  */
 export function formatINR(amount: number, listingType?: ListingType): string {
-  if (!Number.isFinite(amount) || amount <= 0) return 'Contact for price';
+  if (!Number.isFinite(amount) || amount <= 0) return 'Price on Request';
 
   let formatted: string;
   if (amount >= 10000000) {
@@ -16,7 +150,7 @@ export function formatINR(amount: number, listingType?: ListingType): string {
       : crores >= 10
         ? crores.toFixed(1).replace(/\.0$/, '')
         : crores.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
-    formatted = `₹${clean} Crore`;
+    formatted = `₹${clean} crore`;
   } else if (amount >= 100000) {
     const lakhs = amount / 100000;
     const clean = Number.isInteger(lakhs)
@@ -24,7 +158,7 @@ export function formatINR(amount: number, listingType?: ListingType): string {
       : lakhs >= 10
         ? lakhs.toFixed(1).replace(/\.0$/, '')
         : lakhs.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
-    formatted = `₹${clean} ${lakhs === 1 ? 'Lakh' : 'Lakhs'}`;
+    formatted = `₹${clean} lakh`;
   } else {
     formatted = `₹${Math.round(amount).toLocaleString('en-IN')}`;
   }
@@ -36,7 +170,9 @@ export function formatINR(amount: number, listingType?: ListingType): string {
  * Resolves the authoritative numerical price for filtering/sorting while strictly
  * separating monthly rental prices from total purchase prices.
  */
-export function getEffectivePrice(property: Pick<Property, 'listingType' | 'priceInr' | 'monthlyRentInr'>): number {
+export function getEffectivePrice(
+  property: Pick<Property, 'listingType' | 'priceInr' | 'monthlyRentInr'>
+): number {
   if (property.listingType === 'rent') {
     if (typeof property.monthlyRentInr === 'number' && property.monthlyRentInr > 0) {
       return property.monthlyRentInr;
@@ -49,10 +185,17 @@ export function getEffectivePrice(property: Pick<Property, 'listingType' | 'pric
 /**
  * Returns formatted primary price + optional secondary deposit string for cards and detail views.
  */
-export function formatPropertyPricing(property: Pick<
-  Property,
-  'listingType' | 'priceInr' | 'monthlyRentInr' | 'securityDepositInr' | 'priceDisplayOverride'
->): { primary: string; secondary?: string } {
+export function formatPropertyPricing(
+  property: Pick<
+    Property,
+    | 'listingType'
+    | 'priceInr'
+    | 'monthlyRentInr'
+    | 'securityDepositInr'
+    | 'priceDisplayOverride'
+    | 'verificationStatus'
+  >
+): { primary: string; secondary?: string } {
   if (property.priceDisplayOverride && property.priceDisplayOverride.trim().length > 0) {
     const depositText =
       property.listingType === 'rent' && property.securityDepositInr && property.securityDepositInr > 0
@@ -64,12 +207,12 @@ export function formatPropertyPricing(property: Pick<
   if (property.listingType === 'rent') {
     const rent = getEffectivePrice(property);
     if (rent <= 0) {
-      return { primary: 'Contact for rent' };
+      return { primary: 'Price on Request' };
     }
     const depositText =
       property.securityDepositInr && property.securityDepositInr > 0
         ? `Security Deposit: ${formatINR(property.securityDepositInr)}`
-        : 'Security Deposit: Not disclosed';
+        : 'Security Deposit: Contact AURELIA ESTATES for complete details';
     return {
       primary: formatINR(rent, 'rent'),
       secondary: depositText,
@@ -78,14 +221,22 @@ export function formatPropertyPricing(property: Pick<
 
   const sale = getEffectivePrice(property);
   if (sale <= 0) {
-    return { primary: 'Contact for price' };
+    return { primary: 'Price on Request' };
   }
   return { primary: formatINR(sale, 'buy') };
 }
 
 export function formatSqFt(area?: number): string {
-  if (!area || !Number.isFinite(area) || area <= 0) return 'Not disclosed';
+  if (!area || !Number.isFinite(area) || area <= 0) {
+    return 'Contact AURELIA ESTATES for complete details';
+  }
   return `${Math.round(area).toLocaleString('en-IN')} sq. ft.`;
+}
+
+export function getDisplayPropertyId(property: Pick<Property, 'id' | 'propertyCode'>): string {
+  return property.propertyCode && property.propertyCode.trim()
+    ? property.propertyCode.trim()
+    : property.id;
 }
 
 export function slugifyCity(city: string): string {
@@ -139,11 +290,65 @@ export function formatTimestamp(value: unknown): string {
 
 export function buildWhatsAppHref(rawPhone: string, message: string): string {
   const digits = rawPhone.replace(/\D/g, '');
-  const safeDigits = digits.length >= 10 ? digits : '919820000000';
+  const safeDigits = digits.length >= 10 ? digits : OFFICIAL_DIRECTOR.whatsappDigits;
   return `https://wa.me/${safeDigits}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildGoogleMapsDirectionsUrl(address: string, city: string, lat?: number, lng?: number, verified?: boolean): string {
+export function buildDirectorWhatsAppHref(message?: string): string {
+  if (!message || !message.trim()) {
+    return OFFICIAL_DIRECTOR.whatsappBaseUrl;
+  }
+  return `https://wa.me/${OFFICIAL_DIRECTOR.whatsappDigits}?text=${encodeURIComponent(message.trim())}`;
+}
+
+/**
+ * Generates Section 10's exact smart WhatsApp enquiry message populated with the
+ * selected property's actual Property Name, Property ID, Type, City, Location, and Verified Price (or Price on Request).
+ */
+export function buildPropertyWhatsAppHref(
+  property: Pick<
+    Property,
+    | 'id'
+    | 'propertyCode'
+    | 'title'
+    | 'category'
+    | 'city'
+    | 'locality'
+    | 'address'
+    | 'listingType'
+    | 'priceInr'
+    | 'monthlyRentInr'
+    | 'securityDepositInr'
+    | 'priceDisplayOverride'
+    | 'verificationStatus'
+  >
+): string {
+  const pricing = formatPropertyPricing(property);
+  const locationText = property.locality || property.address || property.city;
+  const propertyId = getDisplayPropertyId(property);
+  const message = [
+    `Hello Mr. ${OFFICIAL_DIRECTOR.name}, I am interested in a property through ${OFFICIAL_DIRECTOR.companyName}.`,
+    '',
+    `Property Name: ${property.title}`,
+    `Property ID: ${propertyId}`,
+    `Property Type: ${property.category}`,
+    `City: ${property.city}`,
+    `Location: ${locationText}`,
+    `Price: ${pricing.primary}`,
+    '',
+    'Please provide complete property details, current availability and site visit information.',
+  ].join('\n');
+
+  return `https://wa.me/${OFFICIAL_DIRECTOR.whatsappDigits}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildGoogleMapsDirectionsUrl(
+  address: string,
+  city: string,
+  lat?: number,
+  lng?: number,
+  verified?: boolean
+): string {
   if (verified && typeof lat === 'number' && typeof lng === 'number' && lat !== 0 && lng !== 0) {
     return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lng}`)}`;
   }
@@ -155,6 +360,27 @@ export function truncateText(str: string, maxLen: number): string {
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
 
+/**
+ * Allows only safe http(s), tel, mailto, or relative / paths. Returns '' for javascript:/data:/vbscript:.
+ */
+export function sanitizeUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol === 'https:' || protocol === 'http:' || protocol === 'tel:' || protocol === 'mailto:') {
+      return trimmed;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'AE';
@@ -163,38 +389,44 @@ export function getInitials(name: string): string {
 }
 
 export const SALE_BUDGET_STEPS = [
-  { label: '₹25 Lakhs', value: 2500000 },
-  { label: '₹50 Lakhs', value: 5000000 },
-  { label: '₹1 Crore', value: 10000000 },
-  { label: '₹2.5 Crore', value: 25000000 },
-  { label: '₹5 Crore', value: 50000000 },
-  { label: '₹10 Crore', value: 100000000 },
-  { label: '₹25 Crore', value: 250000000 },
-  { label: '₹50 Crore', value: 500000000 },
-  { label: '₹100 Crore', value: 1000000000 },
+  { label: '₹25,000', value: 25000 },
+  { label: '₹1 lakh', value: 100000 },
+  { label: '₹5 lakh', value: 500000 },
+  { label: '₹15 lakh', value: 1500000 },
+  { label: '₹25 lakh', value: 2500000 },
+  { label: '₹50 lakh', value: 5000000 },
+  { label: '₹1 crore', value: 10000000 },
+  { label: '₹2.5 crore', value: 25000000 },
+  { label: '₹5 crore', value: 50000000 },
+  { label: '₹10 crore', value: 100000000 },
+  { label: '₹25 crore', value: 250000000 },
+  { label: '₹50 crore', value: 500000000 },
+  { label: '₹100 crore', value: 1000000000 },
 ] as const;
 
 export const RENT_BUDGET_STEPS = [
   { label: '₹25,000 / mo', value: 25000 },
   { label: '₹50,000 / mo', value: 50000 },
-  { label: '₹1 Lakh / mo', value: 100000 },
-  { label: '₹2.5 Lakhs / mo', value: 250000 },
-  { label: '₹5 Lakhs / mo', value: 500000 },
-  { label: '₹10 Lakhs / mo', value: 1000000 },
-  { label: '₹25 Lakhs / mo', value: 2500000 },
-  { label: '₹50 Lakhs / mo', value: 5000000 },
+  { label: '₹1 lakh / mo', value: 100000 },
+  { label: '₹2.5 lakh / mo', value: 250000 },
+  { label: '₹5 lakh / mo', value: 500000 },
+  { label: '₹10 lakh / mo', value: 1000000 },
+  { label: '₹25 lakh / mo', value: 2500000 },
+  { label: '₹50 lakh / mo', value: 5000000 },
 ] as const;
 
 export const OFFICE_BRANCHES = [
-  'Indore Head Office — Vijay Nagar (AB Road)',
+  'Indore Head Office — Vijay Nagar (PU-4, Scheme No. 54)',
   'Mumbai Advisory Desk — Bandra Kurla Complex (BKC)',
-  'Bengaluru Advisory Desk — Hebbal / Central Business District',
-  'Pune Advisory Desk — Koregaon Park / Kharadi',
+  'Bengaluru Advisory Desk — Hebbal / Bellary Road',
+  'Pune Advisory Desk — Kharadi / Koregaon Park',
   'Gurugram & Delhi NCR Desk — Golf Course Extension Road',
   'Hyderabad Advisory Desk — HITEC City / Financial District',
-  'Ahmedabad Advisory Desk — SG Highway / GIFT City',
-  'Chennai Advisory Desk — Guindy / OMR',
-  'Jaipur Advisory Desk — Malviya Nagar',
+  'Ahmedabad & Surat Desk — SG Highway / GIFT City',
+  'Chennai Advisory Desk — Mount Poonamallee Road / OMR',
+  'Kolkata Advisory Desk — Salt Lake Sector V / Park Street',
+  'Chandigarh & Goa Desk — Sector 17 / Panaji Advisory',
+  'Jaipur Advisory Desk — Malviya Nagar (JLN Marg)',
   'Bhopal Advisory Desk — Arera Colony',
 ] as const;
 
@@ -230,32 +462,275 @@ export function generateReferenceCode(prefix: 'REQ' | 'VIS'): string {
   return `${prefix}-${num}${suffix}`;
 }
 
-export function matchPropertiesForRequirement(
-  req: {
-    listingType: ListingType;
-    city: string;
-    categoryGroup?: string;
-    category?: string;
-    minBudgetInr: number;
-    maxBudgetInr: number;
-    bedrooms?: number;
-  },
+export interface RequirementMatchInput {
+  listingType: ListingType;
+  city: string;
+  localities?: string;
+  categoryGroup?: string;
+  category?: string;
+  minBudgetInr: number;
+  maxBudgetInr: number;
+  minAreaSqFt?: number;
+  bedrooms?: number;
+}
+
+export interface ScoredPropertyMatch {
+  property: Property;
+  score: number;
+  matchTier: 'Exact Match' | 'Close Match' | 'Nearby Alternative';
+  reasons: string[];
+}
+
+export function citiesMatchStrictly(selectedCity: string, propCity: string, propSlug?: string): boolean {
+  const clean = (s: string) =>
+    s
+      .trim()
+      .toLowerCase()
+      .split(',')[0]
+      .replace(/\s+/g, ' ')
+      .trim();
+  const rc = clean(selectedCity);
+  const pc = clean(propCity);
+  const ps = (propSlug || '').trim().toLowerCase();
+  if (!rc) return true;
+  if (rc === pc || rc === ps) return true;
+  if ((rc === 'bangalore' && pc === 'bengaluru') || (rc === 'bengaluru' && pc === 'bangalore')) {
+    return true;
+  }
+  if ((rc === 'gurgaon' && pc === 'gurugram') || (rc === 'gurugram' && pc === 'gurgaon')) {
+    return true;
+  }
+  if ((rc === 'calcutta' && pc === 'kolkata') || (rc === 'kolkata' && pc === 'calcutta')) {
+    return true;
+  }
+  if ((rc === 'bombay' && pc === 'mumbai') || (rc === 'mumbai' && pc === 'bombay')) {
+    return true;
+  }
+  if ((rc === 'madras' && pc === 'chennai') || (rc === 'chennai' && pc === 'madras')) {
+    return true;
+  }
+  if ((rc === 'poona' && pc === 'pune') || (rc === 'pune' && pc === 'poona')) {
+    return true;
+  }
+  const ncrAliases = new Set(['delhi ncr', 'delhi', 'new delhi', 'ncr']);
+  if (ncrAliases.has(rc) && (ncrAliases.has(pc) || pc === 'gurugram' || pc === 'noida')) {
+    return true;
+  }
+  if ((rc === 'gurugram' || rc === 'noida') && ncrAliases.has(pc)) {
+    return true;
+  }
+  return false;
+}
+
+function citiesMatchForRequirement(reqCity: string, propCity: string): boolean {
+  return citiesMatchStrictly(reqCity, propCity);
+}
+
+export function scorePropertiesForRequirement(
+  req: RequirementMatchInput,
   properties: Property[]
-): Property[] {
-  return properties.filter((p) => {
-    if (p.verificationStatus === 'Expired') return false;
-    if (p.listingType !== req.listingType) return false;
-    if (req.city && p.city.toLowerCase() !== req.city.toLowerCase()) return false;
-    if (req.categoryGroup && p.categoryGroup && p.categoryGroup !== req.categoryGroup) return false;
-    if (req.bedrooms && req.bedrooms > 0 && p.bedrooms > 0 && p.bedrooms < req.bedrooms) return false;
+): ScoredPropertyMatch[] {
+  const localityTokens = (req.localities || '')
+    .toLowerCase()
+    .replace(/[,/|-]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !['prime', 'corridor', 'corridors', 'area', 'near', 'road', 'city'].includes(t));
+
+  const scored: ScoredPropertyMatch[] = [];
+
+  for (const p of properties) {
+    if (isPubliclyHiddenStatus(p) || isClosedOrUnavailableStatus(p.verificationStatus)) continue;
+
+    let score = 0;
+    const reasons: string[] = [];
+
+    const sameMode = p.listingType === req.listingType;
+    if (sameMode) {
+      score += 24;
+      reasons.push(p.listingType === 'buy' ? 'For Sale' : 'For Rent');
+    }
+
+    const sameCity = citiesMatchForRequirement(req.city, p.city);
+    if (req.city.trim() && !sameCity) {
+      // Strictly never show unrelated cities when client explicitly requested a city
+      continue;
+    }
+    if (sameCity) {
+      score += 28;
+      reasons.push(p.city);
+    }
+
+    const exactCategoryMatch = req.category ? matchesCategoryFilter(p, req.category) : false;
+    const reqCatLower = (req.category || '').toLowerCase();
+    const propCatLower = (p.category || '').toLowerCase();
+    const softCategoryMatch =
+      !exactCategoryMatch &&
+      reqCatLower.length > 0 &&
+      ((reqCatLower.includes('apartment') && (propCatLower.includes('apartment') || propCatLower.includes('flat') || propCatLower.includes('penthouse'))) ||
+        (reqCatLower.includes('office') && (propCatLower.includes('office') || propCatLower.includes('it park'))) ||
+        (reqCatLower.includes('warehouse') && (propCatLower.includes('warehouse') || propCatLower.includes('industrial'))) ||
+        (reqCatLower.includes('commercial') && p.categoryGroup === 'Commercial') ||
+        (reqCatLower.includes('villa') && (propCatLower.includes('villa') || propCatLower.includes('bungalow') || propCatLower.includes('farmhouse'))) ||
+        (reqCatLower.includes('plot') && (propCatLower.includes('plot') || propCatLower.includes('land'))));
+
+    const sameGroup = Boolean(req.categoryGroup && p.categoryGroup && p.categoryGroup === req.categoryGroup);
+    const crossCommercialInvestment =
+      (req.categoryGroup === 'Investment' && p.categoryGroup === 'Commercial') ||
+      (req.categoryGroup === 'Commercial' && p.categoryGroup === 'Investment');
+
+    if (exactCategoryMatch) {
+      score += 20;
+      reasons.push(p.category);
+    } else if (softCategoryMatch) {
+      score += 14;
+      reasons.push(p.category);
+    } else if (sameGroup) {
+      score += 10;
+      reasons.push(p.categoryGroup || p.category);
+    } else if (crossCommercialInvestment) {
+      score += 6;
+    }
+
+    const locHaystack = `${p.locality} ${p.address} ${p.buildingName || ''} ${p.projectName || ''}`.toLowerCase();
+    if (localityTokens.length > 0 && localityTokens.some((tok) => locHaystack.includes(tok))) {
+      score += 12;
+      reasons.push(`Near ${p.locality}`);
+    }
 
     const effective = getEffectivePrice(p);
-    if (effective > 0) {
-      if (req.minBudgetInr > 0 && effective < req.minBudgetInr * 0.75) return false;
-      if (req.maxBudgetInr > 0 && effective > req.maxBudgetInr * 1.25) return false;
+    let withinBudgetStrict = true;
+    if (effective > 0 && (req.minBudgetInr > 0 || req.maxBudgetInr > 0)) {
+      const aboveMin = req.minBudgetInr <= 0 || effective >= req.minBudgetInr;
+      const belowMax = req.maxBudgetInr <= 0 || effective <= req.maxBudgetInr;
+      const aboveMinFlex = req.minBudgetInr <= 0 || effective >= req.minBudgetInr * 0.65;
+      const belowMaxFlex = req.maxBudgetInr <= 0 || effective <= req.maxBudgetInr * 1.4;
+      const withinWide =
+        (req.minBudgetInr <= 0 || effective >= req.minBudgetInr * 0.45) &&
+        (req.maxBudgetInr <= 0 || effective <= req.maxBudgetInr * 1.85);
+
+      if (aboveMin && belowMax) {
+        score += 18;
+        reasons.push('Within Budget');
+      } else if (aboveMinFlex && belowMaxFlex) {
+        score += 11;
+        reasons.push('Near Budget');
+      } else if (withinWide) {
+        score += 4;
+        withinBudgetStrict = false;
+      } else {
+        withinBudgetStrict = false;
+      }
+    } else if (effective === 0) {
+      score += 6;
+      reasons.push('Price on Request');
+    } else {
+      score += 10;
     }
-    return true;
+
+    if (req.bedrooms && req.bedrooms > 0 && p.bedrooms > 0) {
+      if (p.bedrooms >= req.bedrooms) {
+        score += 8;
+        reasons.push(`${p.bedrooms} BHK`);
+      } else if (p.bedrooms === req.bedrooms - 1) {
+        score += 4;
+        reasons.push(`${p.bedrooms} BHK`);
+      }
+    }
+
+    if (req.minAreaSqFt && req.minAreaSqFt > 0 && p.areaSqFt > 0) {
+      if (p.areaSqFt >= req.minAreaSqFt * 0.85) {
+        score += 6;
+        reasons.push(`${Math.round(p.areaSqFt).toLocaleString('en-IN')} sq.ft`);
+      }
+    }
+
+    const pct = Math.min(100, Math.round(score));
+
+    let matchTier: ScoredPropertyMatch['matchTier'] = 'Nearby Alternative';
+    if (sameMode && sameCity && (exactCategoryMatch || softCategoryMatch || sameGroup) && withinBudgetStrict) {
+      matchTier = 'Exact Match';
+    } else if (sameCity && (sameMode || exactCategoryMatch || softCategoryMatch || sameGroup)) {
+      matchTier = 'Close Match';
+    } else if (sameMode && (exactCategoryMatch || softCategoryMatch) && withinBudgetStrict) {
+      matchTier = 'Close Match';
+    }
+
+    scored.push({
+      property: p,
+      score: pct,
+      matchTier,
+      reasons: reasons.slice(0, 4),
+    });
+  }
+
+  const tierRank: Record<ScoredPropertyMatch['matchTier'], number> = {
+    'Exact Match': 3,
+    'Close Match': 2,
+    'Nearby Alternative': 1,
+  };
+
+  scored.sort((a, b) => {
+    if (tierRank[b.matchTier] !== tierRank[a.matchTier]) {
+      return tierRank[b.matchTier] - tierRank[a.matchTier];
+    }
+    return b.score - a.score;
   });
+
+  const strong = scored.filter((s) => s.matchTier !== 'Nearby Alternative');
+  if (strong.length > 0) {
+    return strong;
+  }
+  if (scored.length > 0) {
+    return scored.slice(0, 8);
+  }
+
+  // Fallback if the requested city has zero active listings yet: surface closest matches from all cities
+  const crossCity: ScoredPropertyMatch[] = [];
+  for (const p of properties) {
+    if (isPubliclyHiddenStatus(p) || isClosedOrUnavailableStatus(p.verificationStatus)) continue;
+    let score = 0;
+    const reasons: string[] = ['Other City Option'];
+    if (p.listingType === req.listingType) {
+      score += 24;
+      reasons.push(p.listingType === 'buy' ? 'For Sale' : 'For Rent');
+    }
+    const exactCat = req.category ? matchesCategoryFilter(p, req.category) : false;
+    if (exactCat) {
+      score += 22;
+      reasons.push(p.category);
+    } else if (req.categoryGroup && p.categoryGroup === req.categoryGroup) {
+      score += 12;
+      reasons.push(p.categoryGroup);
+    }
+    const effective = getEffectivePrice(p);
+    if (
+      effective > 0 &&
+      (req.minBudgetInr <= 0 || effective >= req.minBudgetInr * 0.65) &&
+      (req.maxBudgetInr <= 0 || effective <= req.maxBudgetInr * 1.4)
+    ) {
+      score += 16;
+      reasons.push('Near Budget');
+    } else if (effective === 0) {
+      score += 6;
+      reasons.push('Price on Request');
+    }
+    crossCity.push({
+      property: p,
+      score: Math.min(100, score),
+      matchTier: 'Nearby Alternative',
+      reasons: reasons.slice(0, 4),
+    });
+  }
+  crossCity.sort((a, b) => b.score - a.score);
+  return crossCity.slice(0, 6);
+}
+
+export function matchPropertiesForRequirement(
+  req: RequirementMatchInput,
+  properties: Property[]
+): Property[] {
+  return scorePropertiesForRequirement(req, properties).map((m) => m.property);
 }
 
 const SEARCH_SYNONYMS: Record<string, string[]> = {
@@ -263,20 +738,30 @@ const SEARCH_SYNONYMS: Record<string, string[]> = {
   bengaluru: ['bangalore'],
   gurgaon: ['gurugram'],
   gurugram: ['gurgaon'],
+  calcutta: ['kolkata'],
+  kolkata: ['calcutta'],
   bombay: ['mumbai'],
   mumbai: ['bombay'],
   bkc: ['bandra kurla', 'bandra'],
   ncr: ['delhi', 'gurugram', 'noida'],
-  flat: ['apartment', 'apartments', 'bhk', 'residence'],
-  flats: ['apartment', 'apartments', 'bhk', 'residence'],
-  apartment: ['apartments', 'flat', 'bhk', 'residence'],
-  apartments: ['apartment', 'flat', 'bhk', 'residence'],
+  flat: ['apartment', 'apartments', 'flats', 'bhk', 'residence'],
+  flats: ['apartment', 'apartments', 'flat', 'bhk', 'residence'],
+  apartment: ['apartments', 'flat', 'flats', 'bhk', 'residence'],
+  apartments: ['apartment', 'flat', 'flats', 'bhk', 'residence'],
   home: ['villa', 'apartment', 'house', 'bungalow', 'residence'],
   house: ['independent', 'villa', 'bungalow', 'residence'],
   villa: ['villas', 'bungalow', 'estate'],
   villas: ['villa', 'bungalow', 'estate'],
-  office: ['offices', 'commercial', 'corporate', 'it park', 'business park', 'tower'],
-  offices: ['office', 'commercial', 'corporate', 'it park', 'business park'],
+  bungalow: ['bungalows', 'independent', 'villa'],
+  office: ['offices', 'commercial', 'corporate', 'it park', 'business centre', 'business park', 'tower'],
+  offices: ['office', 'commercial', 'corporate', 'it park', 'business centre', 'business park'],
+  warehouse: ['warehouses', 'logistics', 'godown', 'industrial', 'storage'],
+  warehouses: ['warehouse', 'logistics', 'godown', 'industrial', 'storage'],
+  logistics: ['warehouse', 'warehouses', 'industrial'],
+  mall: ['shopping mall', 'shopping malls', 'retail'],
+  hotel: ['hotels', 'resort', 'resorts', 'hospitality'],
+  resort: ['hotels', 'resorts', 'hospitality'],
+  farmhouse: ['farmhouses', 'farm house', 'estate'],
   shop: ['retail', 'showroom', 'commercial'],
   plot: ['plots', 'land'],
   plots: ['plot', 'land'],
@@ -288,22 +773,26 @@ const SEARCH_SYNONYMS: Record<string, string[]> = {
 };
 
 /**
- * Smart multi-word Indian real estate search matcher with synonym expansion
- * (e.g., "3 bhk indore", "bangalore villa", "bkc office", "vijay nagar rent").
+ * Smart multi-word Indian real estate search matcher with synonym expansion.
  */
 export function matchesPropertySearch(
   property: Property,
   rawQuery: string,
   brokerLabel = ''
 ): boolean {
-  const cleaned = rawQuery
-    .trim()
-    .toLowerCase()
-    .replace(/(\d)\s*bhk/g, '$1bhk $1 bhk')
-    .replace(/[,/|-]+/g, ' ');
+  const normalizeSearch = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/(\d)\s*bhk/g, '$1bhk $1 bhk')
+      .replace(/\bno\.\s*/g, ' ')
+      .replace(/[.,/|-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleaned = normalizeSearch(rawQuery);
   if (!cleaned) return true;
 
-  const stopWords = new Set(['in', 'at', 'for', 'near', 'the', 'of', 'and', 'to', 'a', 'on']);
+  const stopWords = new Set(['in', 'at', 'for', 'near', 'the', 'of', 'and', 'to', 'a', 'on', 'no']);
   const tokens = cleaned
     .split(/\s+/)
     .map((t) => t.trim())
@@ -311,28 +800,30 @@ export function matchesPropertySearch(
 
   if (tokens.length === 0) return true;
 
-  const haystack = [
-    property.title,
-    property.city,
-    property.citySlug || '',
-    property.locality,
-    property.address,
-    property.buildingName || '',
-    property.projectName || '',
-    property.developerName || '',
-    property.category,
-    property.categoryGroup || '',
-    property.listingType === 'rent' ? 'rent lease rental' : 'buy sale purchase',
-    property.bedrooms > 0 ? `${property.bedrooms}bhk ${property.bedrooms} bhk` : 'commercial office',
-    property.pinCode || '',
-    property.furnishing || '',
-    property.possessionStatus || '',
-    property.description || '',
-    (property.nearbyLandmarks || []).join(' '),
-    brokerLabel,
-  ]
-    .join(' ')
-    .toLowerCase();
+  const haystack = normalizeSearch(
+    [
+      property.propertyCode || property.id,
+      property.title,
+      property.city,
+      property.citySlug || '',
+      property.locality,
+      property.address,
+      property.buildingName || '',
+      property.projectName || '',
+      property.developerName || '',
+      property.category,
+      property.categoryGroup || '',
+      property.ownershipType || '',
+      property.listingType === 'rent' ? 'rent lease rental' : 'buy sale purchase resale',
+      property.bedrooms > 0 ? `${property.bedrooms}bhk ${property.bedrooms} bhk` : '',
+      property.pinCode || '',
+      property.furnishing || '',
+      property.possessionStatus || '',
+      property.description || '',
+      (property.nearbyLandmarks || []).join(' '),
+      brokerLabel,
+    ].join(' ')
+  );
 
   return tokens.every((token) => {
     if (haystack.includes(token)) return true;
@@ -343,36 +834,60 @@ export function matchesPropertySearch(
 }
 
 /**
- * Matches exact property categories plus intuitive family groupings
- * so selecting "Office Spaces" finds Corporate/Furnished/Unfurnished Offices
- * and "Residential Plots" also surfaces Land Investments.
+ * Matches exact property categories plus intuitive family groupings.
  */
 export function matchesCategoryFilter(
   property: Pick<Property, 'category' | 'categoryGroup'>,
   selectedCategory: string
 ): boolean {
   if (!selectedCategory) return true;
-  if (property.category.toLowerCase() === selectedCategory.toLowerCase()) return true;
+  const pCat = property.category.toLowerCase();
+  const sCat = selectedCategory.toLowerCase();
+  if (pCat === sCat) return true;
 
-  if (selectedCategory === 'Office Spaces') {
-    return [
-      'Office Spaces',
-      'Corporate Offices',
-      'Furnished Offices',
-      'Unfurnished Offices',
-      'Coworking Spaces',
-    ].includes(property.category);
+  const officeFamily = [
+    'office spaces',
+    'corporate offices',
+    'it parks & business centres',
+    'furnished offices',
+    'unfurnished offices',
+    'coworking spaces',
+    'commercial buildings',
+  ];
+  if (officeFamily.includes(sCat)) {
+    return officeFamily.includes(pCat);
   }
-  if (selectedCategory === 'Residential Plots') {
-    return property.category === 'Residential Plots' || property.category === 'Land Investments';
-  }
-  if (selectedCategory === 'Luxury Villas') {
+
+  const apartmentFamily = ['residential flats & apartments', 'luxury penthouses'];
+  if (sCat.includes('bhk') || sCat.includes('apartment') || sCat.includes('flat')) {
     return (
-      property.category === 'Luxury Villas' ||
-      property.category === 'Bungalows' ||
-      property.category === 'Independent Houses'
+      pCat.includes('apartment') ||
+      pCat.includes('flat') ||
+      pCat.includes('bhk') ||
+      apartmentFamily.includes(pCat)
     );
   }
+
+  const plotFamily = ['residential plots', 'commercial plots', 'land investments'];
+  if (plotFamily.includes(sCat)) {
+    return plotFamily.includes(pCat);
+  }
+
+  const industrialFamily = ['warehouses', 'warehouses & logistics parks', 'industrial properties'];
+  if (industrialFamily.includes(sCat)) {
+    return industrialFamily.includes(pCat);
+  }
+
+  const villaFamily = ['luxury villas', 'bungalows', 'independent bungalows', 'independent houses'];
+  if (villaFamily.includes(sCat)) {
+    return villaFamily.includes(pCat);
+  }
+
+  const retailFamily = ['retail shops', 'showrooms', 'shopping malls'];
+  if (retailFamily.includes(sCat)) {
+    return retailFamily.includes(pCat);
+  }
+
   return false;
 }
 
@@ -393,7 +908,7 @@ export function getStampDutyRateByCity(city: string): { stampDutyPct: number; re
   if (c.includes('chennai')) {
     return { stampDutyPct: 7.0, regPct: 2.0, state: 'Tamil Nadu' };
   }
-  if (c.includes('ahmedabad')) {
+  if (c.includes('ahmedabad') || c.includes('surat')) {
     return { stampDutyPct: 4.9, regPct: 1.0, state: 'Gujarat' };
   }
   if (c.includes('jaipur')) {
@@ -405,6 +920,14 @@ export function getStampDutyRateByCity(city: string): { stampDutyPct: number; re
   if (c.includes('noida')) {
     return { stampDutyPct: 7.0, regPct: 1.0, state: 'Uttar Pradesh' };
   }
+  if (c.includes('kolkata')) {
+    return { stampDutyPct: 6.0, regPct: 1.0, state: 'West Bengal' };
+  }
+  if (c.includes('goa')) {
+    return { stampDutyPct: 4.0, regPct: 2.0, state: 'Goa' };
+  }
+  if (c.includes('chandigarh')) {
+    return { stampDutyPct: 6.0, regPct: 1.0, state: 'Chandigarh (UT)' };
+  }
   return { stampDutyPct: 6.0, regPct: 1.0, state: 'Delhi NCR' };
 }
-

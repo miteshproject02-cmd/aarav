@@ -5,23 +5,23 @@ import { useApp } from '../context/AppContext';
 import { formatPropertyPricing, formatSqFt } from '../lib/format';
 
 export const ComparePage: React.FC = () => {
-  const { properties, compareList, toggleCompare, clearCompare } = useApp();
+  const { publicProperties, cities, compareList, toggleCompare, clearCompare } = useApp();
   const [selectedAddId, setSelectedAddId] = useState('');
 
   const comparedProperties = useMemo(
     () =>
       compareList
-        .map((id) => properties.find((p) => p.id === id))
+        .map((id) => publicProperties.find((p) => p.id === id))
         .filter((p): p is NonNullable<typeof p> => Boolean(p)),
-    [compareList, properties]
+    [compareList, publicProperties]
   );
 
   const availableToAdd = useMemo(
     () =>
-      properties.filter(
+      publicProperties.filter(
         (p) => !compareList.includes(p.id) && p.verificationStatus !== 'Expired'
       ),
-    [properties, compareList]
+    [publicProperties, compareList]
   );
 
   const handleAdd = () => {
@@ -161,7 +161,7 @@ export const ComparePage: React.FC = () => {
             No Properties Selected Yet
           </h2>
           <p className="mt-2 text-sm text-[#5C5C5C] max-w-md mx-auto">
-            Click the Compare icon on any property card across our 12 city markets, or add properties directly from the selector above.
+            Click the Compare icon on any property card across our {cities.length} city markets, or add properties directly from the selector above.
           </p>
           <Link
             to="/properties"

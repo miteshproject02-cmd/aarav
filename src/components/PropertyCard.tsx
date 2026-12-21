@@ -14,13 +14,18 @@ import {
 import { Property } from '../types';
 import {
   buildGoogleMapsDirectionsUrl,
-  buildWhatsAppHref,
+  buildPropertyWhatsAppHref,
   formatINR,
   formatPricePerSqFt,
   formatPropertyPricing,
   formatSqFt,
+  getDisplayPropertyId,
+  isVerifiedBadgeEligible,
+  normalizeVerificationStatus,
 } from '../lib/format';
+import { OFFICIAL_DIRECTOR } from '../config/officialContact';
 import { useApp } from '../context/AppContext';
+import { AI_LABEL, getPropertyDisplayMedia } from '../lib/propertyImages';
 
 interface PropertyCardProps {
   property: Property;
@@ -33,13 +38,14 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   tone = 'light',
   layout = 'grid',
 }) => {
-  const { favorites, toggleFavorite, compareList, toggleCompare, agents, siteContent } = useApp();
+  const { favorites, toggleFavorite, compareList, toggleCompare, agents } = useApp();
   const [imgError, setImgError] = useState(false);
   const [showPhone, setShowPhone] = useState(false);
 
   const isFav = favorites.includes(property.id);
   const isCompared = compareList.includes(property.id);
-  const coverImage = property.images?.[0];
+  const media = getPropertyDisplayMedia(property);
+  const coverImage = media.images[0];
   const pricing = formatPropertyPricing(property);
   const pricePerSqFt = formatPricePerSqFt(property);
 
@@ -47,11 +53,8 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
     agents.find((a) => a.id === property.agentId) ||
     agents.find((a) => a.city.toLowerCase() === property.city.toLowerCase()) ||
     agents[0];
-  const contactPhone = advisor?.publicPhone || siteContent.contactPhone;
-  const whatsappHref = buildWhatsAppHref(
-    advisor?.whatsapp || siteContent.whatsappNumber,
-    `Hello AURELIA ESTATES, I saw ${property.title} (${property.locality}, ${property.city}) and would like current availability and pricing.`
-  );
+  const contactPhone = OFFICIAL_DIRECTOR.phoneDisplay;
+  const whatsappHref = buildPropertyWhatsAppHref(property);
 
   const directionsUrl = buildGoogleMapsDirectionsUrl(
     property.address,
@@ -69,13 +72,23 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   const mutedText = tone === 'dark' ? 'text-[#F8F6F1]/65' : 'text-[#5C5C5C]';
   const dividerColor = tone === 'dark' ? 'border-white/10' : 'border-[#E9E7E2]';
 
-  const verificationLabel = property.verificationStatus || (property.isSample ? 'Pending' : 'Verified');
-  const verificationTone =
-    verificationLabel === 'Verified'
-      ? 'text-emerald-700'
-      : verificationLabel === 'Expired'
-        ? 'text-red-700'
-        : 'text-[#A6864C]';
+  const verificationLabel = normalizeVerificationStatus(
+    property.verificationStatus || (property.isSample ? 'Verification Pending' : 'Verified Listing')
+  );
+  const showVerifiedShield = isVerifiedBadgeEligible(verificationLabel);
+  const verificationTone = showVerifiedShield
+    ? 'text-emerald-700'
+    : verificationLabel === 'Sold' ||
+        verificationLabel === 'Rented' ||
+        verificationLabel === 'Currently Unavailable'
+      ? 'text-red-700'
+      : 'text-[#A6864C]';
+  const propertyId = getDisplayPropertyId(property);
+  const coverSlide = media.slides[0];
+  const coverIsReal = coverSlide?.kind === 'real-owner' || coverSlide?.kind === 'real-wikimedia';
+  const coverImageLabel = coverIsReal
+    ? coverSlide.label
+    : coverSlide?.label || AI_LABEL;
 
   const isHorizontal = layout === 'list';
 
@@ -149,6 +162,19 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </span>
         )}
 
+        {/* Bottom-Left Photo Provenance Label */}
+        {coverImage && !imgError && coverImageLabel && (
+          <span
+            className={`absolute bottom-3 left-3.5 max-w-[85%] truncate px-2.5 py-1 text-[10px] font-mono uppercase tracking-[0.08em] ${
+              coverIsReal
+                ? 'bg-emerald-950/90 text-emerald-200 border border-emerald-400/35'
+                : 'bg-[#171717]/85 text-[#C6A66B]'
+            }`}
+          >
+            {coverImageLabel}
+          </span>
+        )}
+
         {/* Action Overlays: Compare & Save */}
         <div className="absolute top-3.5 right-3.5 flex items-center gap-1.5">
           <button
@@ -203,6 +229,9 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
       <div className="flex-1 flex flex-col p-5 sm:p-6">
         <div className={`flex flex-wrap items-center justify-between gap-2 text-[12px] ${mutedText}`}>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] px-1.5 py-0.5 bg-[#F8F6F1] text-[#171717] border border-[#E9E7E2]">
+              {propertyId}
+            </span>
             <span className="font-semibold text-[#A6864C]">
               {property.listingType === 'buy' ? 'For Sale' : 'For Rent'}
             </span>
@@ -210,7 +239,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             <span>{property.category}</span>
             <span aria-hidden="true">·</span>
             <span className={`inline-flex items-center gap-1 ${tone === 'dark' ? 'text-[#C6A66B]' : verificationTone}`}>
-              {verificationLabel === 'Verified' && <ShieldCheck className="w-3.5 h-3.5" />}
+              {showVerifiedShield && <ShieldCheck className="w-3.5 h-3.5" />}
               {verificationLabel}
             </span>
           </div>
@@ -333,71 +362,100 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </div>
         )}
 
-        {/* Portal Quick Actions: View Phone, WhatsApp, Book Visit, Details */}
+        {/* Portal Quick Actions: Call Director, WhatsApp, Book Visit, View Full Details */}
         <div
-          className={`mt-auto pt-3.5 mt-3 border-t ${dividerColor} flex flex-wrap items-center justify-between gap-2 text-xs`}
+          className={`mt-auto pt-3.5 mt-3 border-t ${dividerColor} space-y-2.5 text-xs`}
         >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowPhone((v) => !v)}
-              className={`px-3 py-1.5 font-medium inline-flex items-center gap-1.5 transition-colors ${
-                tone === 'dark'
-                  ? 'bg-[#C6A66B] text-[#171717] hover:bg-[#d5b87e]'
-                  : 'bg-[#171717] text-[#F8F6F1] hover:bg-[#2a2a2a]'
-              }`}
-            >
-              <Phone className="w-3 h-3" />
-              <span className="tabular-nums">
-                {showPhone ? contactPhone : 'View Phone'}
-              </span>
-            </button>
-
+          <p className={`text-[11px] flex flex-wrap items-center justify-between gap-2 ${mutedText}`}>
+            <span>
+              Official Consultant:{' '}
+              <strong className={tone === 'dark' ? 'text-[#F8F6F1]' : 'text-[#171717]'}>
+                {OFFICIAL_DIRECTOR.name}
+              </strong>
+            </span>
             <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`WhatsApp advisor for ${property.title}`}
-              className={`px-2.5 py-1.5 border inline-flex items-center gap-1 transition-colors ${
-                tone === 'dark'
-                  ? 'border-white/20 text-[#F8F6F1] hover:border-[#C6A66B]'
-                  : 'border-[#E9E7E2] text-[#171717] hover:border-[#171717]'
-              }`}
+              href={OFFICIAL_DIRECTOR.phoneTel}
+              className="font-mono font-semibold text-[#A6864C] tabular-nums hover:underline"
             >
-              <MessageCircle className="w-3.5 h-3.5 text-[#A6864C]" />
-              <span className="hidden sm:inline">WhatsApp</span>
+              {contactPhone}
             </a>
+          </p>
 
-            <Link
-              to={`/property/${property.id}#visit`}
-              className={`px-2.5 py-1.5 border inline-flex items-center gap-1 transition-colors ${
-                tone === 'dark'
-                  ? 'border-white/20 text-[#F8F6F1] hover:border-[#C6A66B]'
-                  : 'border-[#E9E7E2] text-[#171717] hover:border-[#171717]'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5 text-[#A6864C]" />
-              <span>Visit</span>
-            </Link>
-          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {showPhone ? (
+                <a
+                  href={OFFICIAL_DIRECTOR.phoneTel}
+                  className={`px-3 py-1.5 font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    tone === 'dark'
+                      ? 'bg-[#C6A66B] text-[#171717] hover:bg-[#d5b87e]'
+                      : 'bg-[#171717] text-[#F8F6F1] hover:bg-[#2a2a2a]'
+                  }`}
+                >
+                  <Phone className="w-3 h-3" />
+                  <span className="tabular-nums">{contactPhone}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPhone(true)}
+                  className={`px-3 py-1.5 font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    tone === 'dark'
+                      ? 'bg-[#C6A66B] text-[#171717] hover:bg-[#d5b77d]'
+                      : 'bg-[#171717] text-[#F8F6F1] hover:bg-[#2a2a2a]'
+                  }`}
+                >
+                  <Phone className="w-3 h-3" />
+                  <span>Call Now</span>
+                </button>
+              )}
 
-          <div className="flex items-center gap-3 ml-auto">
-            <a
-              href={directionsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Open in Google Maps"
-              className={`${mutedText} hover:text-[#A6864C]`}
-            >
-              <Compass className="w-3.5 h-3.5" />
-            </a>
-            <Link
-              to={`/property/${property.id}`}
-              className="inline-flex items-center gap-1 font-medium text-[#A6864C] hover:underline whitespace-nowrap shrink-0"
-            >
-              Details
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </Link>
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`WhatsApp Arun Khandelwal for ${property.title}`}
+                className={`px-2.5 py-1.5 border inline-flex items-center gap-1 transition-colors ${
+                  tone === 'dark'
+                    ? 'border-white/20 text-[#F8F6F1] hover:border-[#C6A66B]'
+                    : 'border-[#E9E7E2] text-[#171717] hover:border-[#171717]'
+                }`}
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-[#A6864C]" />
+                <span className="hidden sm:inline">WhatsApp</span>
+              </a>
+
+              <Link
+                to={`/property/${property.id}#visit`}
+                className={`px-2.5 py-1.5 border inline-flex items-center gap-1 transition-colors ${
+                  tone === 'dark'
+                    ? 'border-white/20 text-[#F8F6F1] hover:border-[#C6A66B]'
+                    : 'border-[#E9E7E2] text-[#171717] hover:border-[#171717]'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-[#A6864C]" />
+                <span>Visit</span>
+              </Link>
+            </div>
+
+            <div className="flex items-center gap-3 ml-auto">
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open in Google Maps"
+                className={`${mutedText} hover:text-[#A6864C]`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+              </a>
+              <Link
+                to={`/property/${property.id}`}
+                className="inline-flex items-center gap-1 font-medium text-[#A6864C] hover:underline whitespace-nowrap shrink-0"
+              >
+                View Full Details
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
           </div>
         </div>
       </div>

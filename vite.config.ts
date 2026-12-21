@@ -24,7 +24,7 @@ export default defineConfig(() => {
           name: 'AURELIA ESTATES — Indian Luxury Real Estate',
           short_name: 'Aurelia',
           description:
-            'Where Dreams Find Their Address. Residential, commercial, luxury, and investment real estate across 12 Indian cities.',
+            'Where Dreams Find Their Address. Residential, commercial, warehouse, luxury, and investment real estate across 16 Indian cities.',
           theme_color: '#171717',
           background_color: '#F8F6F1',
           display: 'standalone',

@@ -13,17 +13,23 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PropertyCard } from '../components/PropertyCard';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
 import {
   ALL_PROPERTY_CATEGORIES,
-  CITY_MARKETS,
   PROPERTY_CATEGORY_GROUPS,
 } from '../data/sampleData';
 import {
+  citiesMatchStrictly,
   getEffectivePrice,
+  isClosedOrUnavailableStatus,
+  isVerifiedBadgeEligible,
   matchesCategoryFilter,
   matchesPropertySearch,
+  normalizeVerificationStatus,
+  OFFICIAL_VERIFICATION_STATUSES,
   RENT_BUDGET_STEPS,
   SALE_BUDGET_STEPS,
+  scorePropertiesForRequirement,
 } from '../lib/format';
 import { CategoryGroup } from '../types';
 
@@ -33,7 +39,7 @@ interface MarketplacePageProps {
 
 export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { properties, agents, compareList } = useApp();
+  const { publicProperties, cities, agents, compareList } = useApp();
 
   const [mode, setMode] = useState<'all' | 'buy' | 'rent'>(defaultMode);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
@@ -89,8 +95,8 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
   );
 
   const selectedCityObj = useMemo(
-    () => CITY_MARKETS.find((c) => c.name.toLowerCase() === cityFilter.toLowerCase()),
-    [cityFilter]
+    () => cities.find((c) => c.name.toLowerCase() === cityFilter.toLowerCase()),
+    [cities, cityFilter]
   );
 
   const availableCategories = useMemo(() => {
@@ -109,23 +115,21 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
     const minSq = minArea ? Number(minArea) : 0;
     const normCity = cityFilter.trim().toLowerCase();
 
-    const results = properties.filter((p) => {
-      if (p.verificationStatus === 'Expired') return false;
+    const results = publicProperties.filter((p) => {
+      const normStatus = normalizeVerificationStatus(p.verificationStatus);
+      const explicitlyFilteringClosed =
+        verificationFilter === 'Sold' ||
+        verificationFilter === 'Rented' ||
+        verificationFilter === 'Currently Unavailable';
+
+      if (!explicitlyFilteringClosed && isClosedOrUnavailableStatus(p.verificationStatus)) {
+        return false;
+      }
       if (mode !== 'all' && p.listingType !== mode) return false;
       if (brokerFilter && p.agentId !== brokerFilter) return false;
 
-      if (normCity) {
-        const pCity = p.city.toLowerCase();
-        const pSlug = (p.citySlug || '').toLowerCase();
-        const isDelhiNcrMatch =
-          normCity === 'delhi ncr' &&
-          (pCity === 'delhi ncr' || pCity === 'gurugram' || pCity === 'noida');
-        const isDirectMatch =
-          pCity === normCity ||
-          pSlug === normCity ||
-          (normCity === 'bangalore' && pCity === 'bengaluru') ||
-          (normCity === 'gurgaon' && pCity === 'gurugram');
-        if (!isDirectMatch && !isDelhiNcrMatch) return false;
+      if (normCity && !citiesMatchStrictly(normCity, p.city, p.citySlug)) {
+        return false;
       }
 
       if (
@@ -139,17 +143,18 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
       if (category && !matchesCategoryFilter(p, category)) return false;
       if (furnishing && p.furnishing !== furnishing) return false;
       if (possession && p.possessionStatus !== possession) return false;
-      if (verificationFilter && (p.verificationStatus || 'Pending') !== verificationFilter) {
+      if (verificationFilter === '__VERIFIED__') {
+        if (!isVerifiedBadgeEligible(normStatus)) return false;
+      } else if (verificationFilter && normStatus !== verificationFilter) {
         return false;
       }
       if (minBeds > 0 && (p.bedrooms || 0) < minBeds) return false;
       if (minSq > 0 && (p.areaSqFt || 0) < minSq) return false;
 
-      // Strict Buy vs Rent Price Filtering (never mix monthly rent with sale total!)
+      // Strict Buy vs Rent Price Filtering (never mix monthly rent with sale total; keep Price on Request visible)
       const effectivePrice = getEffectivePrice(p);
       if (minVal > 0 && effectivePrice > 0 && effectivePrice < minVal) return false;
       if (maxVal > 0 && effectivePrice > 0 && effectivePrice > maxVal) return false;
-      if ((minVal > 0 || maxVal > 0) && effectivePrice === 0) return false;
 
       if (queryText.trim()) {
         const assignedBroker = agentsById.get(p.agentId);
@@ -176,7 +181,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
       return 0;
     });
   }, [
-    properties,
+    publicProperties,
     agentsById,
     mode,
     brokerFilter,
@@ -193,6 +198,38 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
     possession,
     verificationFilter,
     sortBy,
+  ]);
+
+  const closestAlternatives = useMemo(() => {
+    if (filteredProperties.length > 0) return [];
+    const effectiveListingType = mode === 'rent' ? 'rent' : 'buy';
+    return scorePropertiesForRequirement(
+      {
+        listingType: effectiveListingType,
+        city: cityFilter,
+        localities: localityFilter || queryText,
+        categoryGroup: categoryGroup || undefined,
+        category: category || undefined,
+        minBudgetInr: minPrice ? Number(minPrice) : 0,
+        maxBudgetInr: maxPrice ? Number(maxPrice) : 0,
+        minAreaSqFt: minArea ? Number(minArea) : 0,
+        bedrooms: bedrooms ? Number(bedrooms) : 0,
+      },
+      publicProperties
+    ).slice(0, 6);
+  }, [
+    filteredProperties.length,
+    mode,
+    cityFilter,
+    localityFilter,
+    queryText,
+    categoryGroup,
+    category,
+    minPrice,
+    maxPrice,
+    minArea,
+    bedrooms,
+    publicProperties,
   ]);
 
   const handleReset = () => {
@@ -232,7 +269,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
           <p className="mt-2 text-sm text-[#5C5C5C]">
             {mode === 'rent'
               ? 'Monthly rentals starting from ₹25,000/month with separately itemized security deposits.'
-              : 'Purchase properties up to ₹100 Crore across 12 Indian cities — strictly separated from monthly rental rates.'}
+              : `Properties from ₹25,000 to ₹100 Crore across ${cities.length} Indian cities — strictly separated from monthly rental rates.`}
           </p>
         </div>
 
@@ -331,8 +368,9 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
             },
             {
               label: 'Verified Only',
-              active: verificationFilter === 'Verified',
-              onClick: () => setVerificationFilter((v) => (v === 'Verified' ? '' : 'Verified')),
+              active: verificationFilter === '__VERIFIED__',
+              onClick: () =>
+                setVerificationFilter((v) => (v === '__VERIFIED__' ? '' : '__VERIFIED__')),
             },
             {
               label: '3+ BHK',
@@ -442,7 +480,7 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
             {/* City */}
             <div>
               <label className="block text-[11px] uppercase tracking-[0.14em] text-[#5C5C5C] mb-1">
-                City (12 Markets)
+                City ({cities.length} Markets)
               </label>
               <select
                 value={cityFilter}
@@ -452,8 +490,8 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
                 }}
                 className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm focus:outline-none focus:border-[#171717]"
               >
-                <option value="">All 12 Cities</option>
-                {CITY_MARKETS.map((c) => (
+                <option value="">All {cities.length} Cities</option>
+                {cities.map((c) => (
                   <option key={c.slug} value={c.name}>
                     {c.name}, {c.state}
                   </option>
@@ -659,9 +697,12 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
                   className="px-2.5 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-xs focus:outline-none focus:border-[#171717]"
                 >
                   <option value="">All Status</option>
-                  <option value="Verified">Verified Only</option>
-                  <option value="Needs Rechecking">Needs Rechecking</option>
-                  <option value="Pending">Pending</option>
+                  <option value="__VERIFIED__">Verified Only</option>
+                  {OFFICIAL_VERIFICATION_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -669,30 +710,76 @@ export const MarketplacePage: React.FC<MarketplacePageProps> = ({ defaultMode })
         )}
       </section>
 
+      <div className="mt-6">
+        <NationwideDirectorStrip
+          contextLabel={
+            [cityFilter, category || categoryGroup].filter(Boolean).join(' · ') ||
+            'All Property Categories Nationwide'
+          }
+          compact
+        />
+      </div>
+
       {/* Results Grid / Horizontal List View */}
       {filteredProperties.length === 0 ? (
-        <div className="mt-12 bg-white border border-[#E9E7E2] p-14 text-center space-y-4">
-          <p className="font-serif text-3xl text-[#171717]">No Matching Properties</p>
-          <p className="text-sm text-[#5C5C5C] max-w-md mx-auto">
-            Try widening your Indian Rupee price band, resetting filters, or posting your exact requirement for our pan-India advisory desk.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={handleReset}
-              className="px-6 py-2.5 bg-[#171717] text-[#F8F6F1] text-xs font-medium"
-            >
-              Reset All Filters
-            </button>
-            <Link
-              to="/requirements"
-              className="px-6 py-2.5 border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              Post Your Requirement
-            </Link>
+        closestAlternatives.length > 0 ? (
+          <div className="mt-10 space-y-6">
+            <div className="bg-white border border-[#E9E7E2] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.2em] text-[#A6864C]">
+                  Related Properties ({closestAlternatives.length})
+                </p>
+                <p className="mt-1 text-sm text-[#525252]">
+                  Showing the closest related properties matching your requirement across nearby options.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="px-4 py-2 bg-[#171717] text-[#F8F6F1] text-xs font-medium whitespace-nowrap"
+                >
+                  Reset Filters
+                </button>
+                <Link
+                  to="/requirements"
+                  className="px-4 py-2 border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  Post Requirement
+                </Link>
+              </div>
+            </div>
+            <div className={viewMode === 'list' ? 'space-y-6' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7'}>
+              {closestAlternatives.map(({ property: p }) => (
+                <PropertyCard key={p.id} property={p} layout={viewMode} />
+              ))}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="mt-12 bg-white border border-[#E9E7E2] p-12 text-center space-y-4">
+            <p className="font-serif text-3xl text-[#171717]">Share Your Requirement</p>
+            <p className="text-sm text-[#5C5C5C] max-w-md mx-auto">
+              Reset filters to browse our active catalog or post your requirement for off-market options.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={handleReset}
+                className="px-6 py-2.5 bg-[#171717] text-[#F8F6F1] text-xs font-medium"
+              >
+                Reset All Filters
+              </button>
+              <Link
+                to="/requirements"
+                className="px-6 py-2.5 border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Post Your Requirement
+              </Link>
+            </div>
+          </div>
+        )
       ) : viewMode === 'list' ? (
         <div className="mt-10 space-y-6">
           {filteredProperties.map((p) => (

@@ -7,18 +7,26 @@ interface BrandMarkProps {
   tone?: 'dark' | 'light';
   compact?: boolean;
   showTagline?: boolean;
+  logoSrc?: string;
+  tagline?: string;
 }
 
 export const BrandMark: React.FC<BrandMarkProps> = ({
   tone = 'dark',
   compact = false,
   showTagline = false,
+  logoSrc,
+  tagline,
 }) => {
   const textColor = tone === 'light' ? 'text-[#F8F6F1]' : 'text-[#171717]';
   const frameClass =
     tone === 'light'
       ? 'border border-[#C6A66B]/60 shadow-sm'
       : 'border border-[#C6A66B]/45 shadow-xs';
+  const resolvedLogo =
+    logoSrc && (logoSrc.startsWith('https://') || logoSrc.startsWith('http://') || logoSrc.startsWith('data:image/') || logoSrc.startsWith('/'))
+      ? logoSrc
+      : BRAND_LOGO_SRC;
 
   return (
     <span className="inline-flex items-center gap-3 whitespace-nowrap shrink-0 select-none">
@@ -28,7 +36,7 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
         }`}
       >
         <img
-          src={BRAND_LOGO_SRC}
+          src={resolvedLogo}
           alt="AURELIA ESTATES logo"
           className="w-full h-full object-cover scale-[1.06]"
         />
@@ -41,7 +49,7 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
         </span>
         {showTagline && (
           <span className="mt-1.5 font-sans text-[11px] tracking-[0.06em] text-[#C6A66B]">
-            Where Dreams Find Their Address.
+            {tagline || 'Where Dreams Find Their Address.'}
           </span>
         )}
       </span>

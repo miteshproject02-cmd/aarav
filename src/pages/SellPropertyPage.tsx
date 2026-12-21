@@ -4,13 +4,13 @@ import { CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   ALL_PROPERTY_CATEGORIES,
-  CITY_MARKETS,
   EDITORIAL_BRAND_IMAGES,
 } from '../data/sampleData';
 import { ImageUploader } from '../components/ImageUploader';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
 
 export const SellPropertyPage: React.FC = () => {
-  const { firebaseUser, userProfile, submitSellerProperty, signInWithGoogle } = useApp();
+  const { firebaseUser, userProfile, cities, submitSellerProperty, signInWithGoogle } = useApp();
 
   const [ownerName, setOwnerName] = useState('');
   const [phone, setPhone] = useState('');
@@ -88,7 +88,7 @@ export const SellPropertyPage: React.FC = () => {
             Sell or Lease With AURELIA ESTATES
           </h1>
           <p className="mt-5 text-base text-[#F8F6F1]/80 max-w-2xl leading-relaxed">
-            List your villa, apartment, corporate office floor, showroom, or land parcel across our 12 Indian city markets. Every owner submission is verified directly by the AURELIA ESTATES Admin Desk before publication.
+            List your villa, apartment, corporate office floor, showroom, or land parcel across our {cities.length} Indian city markets. Every owner submission is verified directly by the AURELIA ESTATES Admin Desk before publication.
           </p>
         </div>
       </section>
@@ -111,7 +111,10 @@ export const SellPropertyPage: React.FC = () => {
           ))}
         </div>
 
-        <div className="lg:col-span-8 bg-white border border-[#E9E7E2] p-6 sm:p-10">
+        <div className="lg:col-span-8 space-y-6">
+          <NationwideDirectorStrip contextLabel="Property Owners & Sellers Desk" compact />
+
+          <div className="bg-white border border-[#E9E7E2] p-6 sm:p-10">
           {submittedId ? (
             <div className="py-10 text-center space-y-4">
               <CheckCircle2 className="w-10 h-10 text-[#A6864C] mx-auto" />
@@ -160,7 +163,7 @@ export const SellPropertyPage: React.FC = () => {
                 <div>
                   <label className="block text-xs font-medium text-[#525252] mb-1.5">City *</label>
                   <select value={city} onChange={(e) => setCity(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F8F6F1] border border-[#E9E7E2] text-sm">
-                    {CITY_MARKETS.map((c) => (
+                    {cities.map((c) => (
                       <option key={c.slug} value={c.name}>{c.name}, {c.state}</option>
                     ))}
                   </select>
@@ -199,6 +202,7 @@ export const SellPropertyPage: React.FC = () => {
               </button>
             </form>
           )}
+          </div>
         </div>
       </section>
     </main>

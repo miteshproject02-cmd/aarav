@@ -9,13 +9,59 @@ export type AvailabilityStatus =
   | 'Reserved'
   | 'Sold'
   | 'Leased'
-  | 'Verification Pending';
+  | 'Rented'
+  | 'Currently Unavailable'
+  | 'Unavailable'
+  | 'Verification Pending'
+  | 'Draft'
+  | 'Archived';
+
+export type OfficialVerificationStatus =
+  | 'Draft'
+  | 'Verification Pending'
+  | 'Verified'
+  | 'Published'
+  | 'Available'
+  | 'Reserved'
+  | 'Sold'
+  | 'Rented'
+  | 'Unavailable'
+  | 'Archived'
+  | 'Verified Listing'
+  | 'Availability Confirmed'
+  | 'Price on Request'
+  | 'Project Information Only'
+  | 'Currently Unavailable';
 
 export type VerificationStatus =
+  | OfficialVerificationStatus
   | 'Pending'
-  | 'Verified'
   | 'Needs Rechecking'
   | 'Expired';
+
+export type StaffRole =
+  | 'Super Admin'
+  | 'Property Manager'
+  | 'Sales Executive'
+  | 'Accountant'
+  | 'Content Manager';
+
+export type CrmStage =
+  | 'New Lead'
+  | 'Contacted'
+  | 'Interested'
+  | 'Site Visit'
+  | 'Negotiation'
+  | 'Deal Closed';
+
+export type FinancialTransactionType =
+  | 'Property Sale'
+  | 'Rental Agreement'
+  | 'Booking Amount'
+  | 'Commission'
+  | 'Business Expense';
+
+export type FinancialPaymentStatus = 'Paid' | 'Pending' | 'Partial' | 'Refunded';
 
 export type FurnishingStatus =
   | 'Furnished'
@@ -29,6 +75,7 @@ export type PossessionStatus =
   | 'Ready to Move'
   | 'Under Construction'
   | 'New Launch'
+  | 'Project Information Only'
   | 'Not Disclosed';
 
 export type EnquiryStatus = 'New' | 'In Review' | 'Contacted' | 'Closed';
@@ -53,7 +100,7 @@ export type OfficeVisitorStatus =
   | 'No Show'
   | 'Cancelled';
 
-export type DirectoryEntityType = 'city' | 'building' | 'project' | 'developer';
+export type DirectoryEntityType = 'city' | 'locality' | 'building' | 'project' | 'developer';
 
 export type PropertyCategory =
   // Residential
@@ -61,29 +108,102 @@ export type PropertyCategory =
   | '2 BHK Apartments'
   | '3 BHK Apartments'
   | '4 BHK Apartments'
+  | 'Residential Flats & Apartments'
   | 'Luxury Penthouses'
+  | 'Duplex Houses'
   | 'Independent Houses'
+  | 'Independent Bungalows'
   | 'Luxury Villas'
   | 'Bungalows'
+  | 'Farmhouses'
   | 'Residential Plots'
+  | 'Gated Communities'
   // Commercial
   | 'Office Spaces'
   | 'Corporate Offices'
+  | 'IT Parks & Business Centres'
+  | 'Business Centres'
   | 'Furnished Offices'
   | 'Unfurnished Offices'
   | 'Coworking Spaces'
   | 'Retail Shops'
   | 'Showrooms'
+  | 'Shopping Malls'
   | 'Commercial Buildings'
+  | 'Commercial Plots'
+  | 'Hotels & Resorts'
+  // Industrial
   | 'Warehouses'
+  | 'Warehouses & Logistics Parks'
+  | 'Logistics Parks'
+  | 'Manufacturing Facilities'
+  | 'Industrial Sheds'
+  | 'Industrial Plots'
+  | 'Distribution Centres'
+  | 'Cold Storage Facilities'
   | 'Industrial Properties'
-  // Investment
+  // Investment & Transactions
   | 'Pre-Leased Properties'
   | 'Rental Income Properties'
   | 'Commercial Investments'
+  | 'Commercial Land'
+  | 'Development Land'
+  | 'High-Value Investment Properties'
   | 'Premium Residential Investments'
   | 'Land Investments'
+  | 'Resale Properties'
   | string;
+
+export interface VillaSpecs {
+  plotSizeSqFt?: number;
+  totalFloors?: number;
+  privateGarden?: boolean;
+  swimmingPool?: boolean;
+  terrace?: boolean;
+  privateParking?: string;
+  servantQuarters?: boolean;
+  securityFacilities?: string;
+}
+
+export interface OfficeSpecs {
+  floorNumber?: string;
+  workstations?: number;
+  directorCabins?: number;
+  conferenceRooms?: number;
+  receptionArea?: boolean;
+  pantry?: boolean;
+  centralAc?: boolean;
+  powerBackup?: string;
+  internetConnectivity?: string;
+  liftAndParking?: string;
+}
+
+export interface WarehouseSpecs {
+  totalWarehouseAreaSqFt?: number;
+  availableStorageAreaSqFt?: number;
+  clearCeilingHeightFt?: number;
+  loadingDocks?: number;
+  truckAccessibility?: string;
+  floorLoadCapacity?: string;
+  industrialElectricity?: string;
+  fireSafety?: string;
+  security?: string;
+  highwayConnectivity?: string;
+  permittedUse?: string;
+}
+
+export interface ApartmentSpecs {
+  bhkConfig?: string;
+  floorNumber?: string;
+  totalFloors?: number;
+  balconies?: number;
+  modularKitchen?: boolean;
+  clubhouse?: boolean;
+  gymnasium?: boolean;
+  swimmingPool?: boolean;
+  lift?: boolean;
+  societyMaintenanceNote?: string;
+}
 
 export interface UserProfile {
   uid: string;
@@ -127,12 +247,15 @@ export interface AgentProfile {
 
 export interface Property {
   id: string;
+  propertyCode?: string;
   title: string;
   city: string;
+  state?: string;
   citySlug?: string;
   locality: string;
   address: string;
   pinCode?: string;
+  googleMapsUrl?: string;
   buildingName?: string;
   projectName?: string;
   developerName?: string;
@@ -150,9 +273,10 @@ export interface Property {
   monthlyRentInr?: number;
   /** Security deposit in INR for lease listings (0 if undisclosed). */
   securityDepositInr?: number;
-  /** Explicit label when price is undisclosed or contact-only, e.g. "Contact for price". */
+  /** Explicit label when price is undisclosed or contact-only, e.g. "Price on Request". */
   priceDisplayOverride?: string;
   listingType: ListingType;
+  ownershipType?: string;
   categoryGroup?: CategoryGroup;
   category: PropertyCategory;
   bedrooms: number;
@@ -164,7 +288,9 @@ export interface Property {
   floorInfo: string;
   furnishing?: FurnishingStatus;
   possessionStatus?: PossessionStatus;
+  possessionDate?: string;
   reraNumber?: string;
+  ownershipDocuments?: string[];
   nearbyLandmarks?: string[];
   availability: AvailabilityStatus;
   featured: boolean;
@@ -174,15 +300,24 @@ export interface Property {
   amenities: string[];
   /** Verified real photographs only. Empty array renders minimal architectural typographic plate. */
   images: string[];
+  imageLabels?: string[];
+  videoUrls?: string[];
+  brochureUrl?: string;
+  floorPlanUrl?: string;
   lat: number;
   lng: number;
   coordinatesVerified?: boolean;
   sourceName?: string;
   sourceUrl?: string;
+  verificationEvidence?: string;
   lastCheckedDate?: string;
   verificationStatus?: VerificationStatus;
   agentId: string;
   ownerUid: string;
+  villaSpecs?: VillaSpecs;
+  officeSpecs?: OfficeSpecs;
+  warehouseSpecs?: WarehouseSpecs;
+  apartmentSpecs?: ApartmentSpecs;
   createdAt?: unknown;
   updatedAt?: unknown;
   isLocalOnly?: boolean;
@@ -232,7 +367,11 @@ export interface SiteVisit {
   visitorPhone: string;
   visitDate: string;
   visitTimeSlot: string;
+  meetingLocation?: string;
   notes: string;
+  customerFeedback?: string;
+  confirmationSentAt?: string;
+  confirmationChannel?: string;
   status: SiteVisitStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -287,6 +426,32 @@ export interface SellerSubmission {
   updatedAt?: unknown;
 }
 
+export interface PromotionalOffer {
+  id: string;
+  title: string;
+  subtitle: string;
+  badgeText?: string;
+  city?: string;
+  ctaLabel?: string;
+  validUntil?: string;
+  active: boolean;
+}
+
+export interface TestimonialItem {
+  id: string;
+  clientName: string;
+  clientRole: string;
+  city: string;
+  quote: string;
+  active: boolean;
+}
+
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
 export interface SiteContent {
   heroHeading: string;
   heroSubheading: string;
@@ -298,6 +463,22 @@ export interface SiteContent {
   officeLat: number;
   officeLng: number;
   categories: string[];
+  companyLogoUrl?: string;
+  bannerImageUrl?: string;
+  bannerCtaLabel?: string;
+  bannerCtaLink?: string;
+  aboutHeading?: string;
+  aboutBody?: string;
+  directorName?: string;
+  directorDesignation?: string;
+  directorBio?: string;
+  announcementText?: string;
+  announcementActive?: boolean;
+  promotionalOffers?: PromotionalOffer[];
+  testimonials?: TestimonialItem[];
+  faqs?: FaqItem[];
+  privacyPolicy?: string;
+  termsAndConditions?: string;
   updatedAt?: unknown;
 }
 
@@ -311,11 +492,13 @@ export interface ProjectShowcase {
   pinCode?: string;
   developer: string;
   categoryGroup: CategoryGroup;
+  projectCategoryLabel?: string;
   status: string;
   startingPriceInr?: number;
   priceNote: string;
   configurations: string;
   possession: string;
+  reraNumber?: string;
   sourceName: string;
   sourceUrl: string;
   lastCheckedDate: string;
@@ -415,3 +598,94 @@ export interface OfficeDeskEntry {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export interface StaffMember {
+  uid: string;
+  name: string;
+  email: string;
+  phone: string;
+  designation: string;
+  staffRole: StaffRole;
+  active: boolean;
+  invitedByUid: string;
+  invitedByEmail: string;
+  mfaEnabled?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StaffInvite {
+  id: string;
+  email: string;
+  name: string;
+  phone: string;
+  designation: string;
+  staffRole: StaffRole;
+  status: 'Pending' | 'Accepted' | 'Revoked' | 'Expired';
+  invitedByUid: string;
+  invitedByEmail: string;
+  acceptedUid: string;
+  expiresAt: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CrmLead {
+  id: string;
+  customerName: string;
+  phone: string;
+  email: string;
+  preferredCity: string;
+  interestedPropertyId: string;
+  interestedPropertyTitle: string;
+  propertyCategory: string;
+  budgetInr: number;
+  requirementType: ListingType;
+  enquiryDate: string;
+  followUpDate: string;
+  stage: CrmStage;
+  notes: string;
+  assignedStaffUid: string;
+  assignedStaffName: string;
+  sourceEnquiryId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FinancialTransaction {
+  id: string;
+  transactionType: FinancialTransactionType;
+  propertyId: string;
+  propertyTitle: string;
+  city: string;
+  clientName: string;
+  dealValueInr: number;
+  commissionRatePct: number;
+  commissionAmountInr: number;
+  bookingAmountInr: number;
+  paidAmountInr: number;
+  pendingAmountInr: number;
+  expenseAmountInr: number;
+  paymentStatus: FinancialPaymentStatus;
+  transactionDate: string;
+  agreementPeriod: string;
+  notes: string;
+  recordedByUid: string;
+  recordedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  createdAt?: unknown;
+}
+

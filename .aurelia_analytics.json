@@ -1,0 +1,19 @@
+{
+  "totalVisitors": 6,
+  "monthlyCounts": {
+    "2026-12": 6
+  },
+  "dailyCounts": {
+    "2026-12-21": 6
+  },
+  "seenDailySessions": {
+    "2026-12-21": [
+      "0432e5b4799a0f2409ea",
+      "9f7b234bd19ac6bd7233",
+      "182846d5c8af42f1c353",
+      "8d4e7db7f9f419cca9c5",
+      "49ba9cb856bc1840ce1d",
+      "05a41771312fc7ac81de"
+    ]
+  }
+}

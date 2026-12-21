@@ -33,11 +33,41 @@ service cloud.firestore {
         request.auth.token.email == 'miteshproject02@gmail.com';
     }
 
-    function isAdmin() {
+    function hasStaffRole(roles) {
       return isBootstrappedAdmin() || (
-        isVerified() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isVerified() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            exists(/databases/$(database)/documents/staffMembers/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/staffMembers/$(request.auth.uid)).data.active == true &&
+            get(/databases/$(database)/documents/staffMembers/$(request.auth.uid)).data.staffRole in roles
+          )
+        )
       );
+    }
+
+    function isSuperAdmin() {
+      return hasStaffRole(['Super Admin']);
+    }
+
+    function isAnyStaff() {
+      return hasStaffRole(['Super Admin', 'Property Manager', 'Sales Executive', 'Accountant', 'Content Manager']);
+    }
+
+    function isPropertyManager() {
+      return hasStaffRole(['Super Admin', 'Property Manager']);
+    }
+
+    function isSalesOrPropertyStaff() {
+      return hasStaffRole(['Super Admin', 'Sales Executive', 'Property Manager']);
+    }
+
+    function isAccountant() {
+      return hasStaffRole(['Super Admin', 'Accountant']);
+    }
+
+    function isContentManager() {
+      return hasStaffRole(['Super Admin', 'Content Manager']);
     }
 
     function isAgent() {
@@ -50,6 +80,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function strBounded(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function nonNegNum(val) {
+      return val is number && val >= 0;
+    }
+
     // Validation Blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'name', 'email', 'role', 'favorites', 'recentlyViewed', 'createdAt', 'updatedAt']) &&
@@ -57,14 +95,14 @@ service cloud.firestore {
         isValidId(data.uid) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
-        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('phone' in data) || strBounded(data.phone, 32)) &&
         data.role in ['buyer', 'agent', 'admin'] &&
-        (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
-        (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('city' in data) || strBounded(data.city, 80)) &&
+        (!('bio' in data) || strBounded(data.bio, 500)) &&
         data.favorites is list && data.favorites.size() <= 50 &&
-        (data.favorites.size() == 0 || (data.favorites[0] is string && data.favorites[0].size() <= 128)) &&
+        (data.favorites.size() == 0 || strBounded(data.favorites[0], 128)) &&
         data.recentlyViewed is list && data.recentlyViewed.size() <= 20 &&
-        (data.recentlyViewed.size() == 0 || (data.recentlyViewed[0] is string && data.recentlyViewed[0].size() <= 128)) &&
+        (data.recentlyViewed.size() == 0 || strBounded(data.recentlyViewed[0], 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -80,23 +118,12 @@ service cloud.firestore {
         isValidId(data.id) &&
         isValidId(data.uid) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
-        (!('brokerageFirm' in data) || (data.brokerageFirm is string && data.brokerageFirm.size() <= 140)) &&
-        (!('brokerType' in data) || (data.brokerType is string && data.brokerType.size() <= 60)) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
-        (!('citiesCovered' in data) || (data.citiesCovered is list && data.citiesCovered.size() <= 15 && (data.citiesCovered.size() == 0 || (data.citiesCovered[0] is string && data.citiesCovered[0].size() <= 60)))) &&
-        (!('reraNumber' in data) || (data.reraNumber is string && data.reraNumber.size() <= 100)) &&
-        (!('officeAddress' in data) || (data.officeAddress is string && data.officeAddress.size() <= 260)) &&
-        (!('website' in data) || (data.website is string && data.website.size() <= 240)) &&
-        (!('specialty' in data) || (data.specialty is string && data.specialty.size() <= 200)) &&
         data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 100 &&
-        (!('dealsClosed' in data) || (data.dealsClosed is number && data.dealsClosed >= 0 && data.dealsClosed <= 1000000)) &&
-        (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
-        (!('languages' in data) || (data.languages is list && data.languages.size() <= 10 && (data.languages.size() == 0 || (data.languages[0] is string && data.languages[0].size() <= 40)))) &&
-        (!('publicPhone' in data) || (data.publicPhone is string && data.publicPhone.size() <= 40)) &&
-        (!('publicEmail' in data) || (data.publicEmail is string && data.publicEmail.size() <= 160)) &&
-        (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40)) &&
-        (!('bio' in data) || (data.bio is string && data.bio.size() <= 900)) &&
+        (!('citiesCovered' in data) || (data.citiesCovered is list && data.citiesCovered.size() <= 15 && (data.citiesCovered.size() == 0 || strBounded(data.citiesCovered[0], 60)))) &&
+        (!('languages' in data) || (data.languages is list && data.languages.size() <= 10 && (data.languages.size() == 0 || strBounded(data.languages[0], 40)))) &&
+        (!('bio' in data) || strBounded(data.bio, 900)) &&
         data.active is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -111,66 +138,52 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'title', 'city', 'citySlug', 'locality', 'address', 'pinCode',
-          'buildingName', 'projectName', 'developerName',
+          'id', 'propertyCode', 'title', 'city', 'state', 'citySlug', 'locality', 'address', 'pinCode',
+          'googleMapsUrl', 'buildingName', 'projectName', 'developerName',
           'priceInr', 'originalPriceInr', 'priceRangeLabel', 'maintenanceMonthlyInr', 'brokerageFeeNote',
           'monthlyRentInr', 'securityDepositInr', 'priceDisplayOverride',
-          'listingType', 'categoryGroup', 'category',
+          'listingType', 'ownershipType', 'categoryGroup', 'category',
           'bedrooms', 'bathrooms', 'areaSqFt', 'carpetAreaSqFt', 'builtUpAreaSqFt',
-          'parkingSpaces', 'floorInfo', 'furnishing', 'possessionStatus', 'reraNumber',
-          'nearbyLandmarks', 'availability', 'featured', 'exclusive', 'isSample',
-          'description', 'amenities', 'images', 'lat', 'lng', 'coordinatesVerified',
-          'sourceName', 'sourceUrl', 'lastCheckedDate', 'verificationStatus',
+          'parkingSpaces', 'floorInfo', 'furnishing', 'possessionStatus', 'possessionDate', 'reraNumber',
+          'ownershipDocuments', 'nearbyLandmarks', 'availability', 'featured', 'exclusive', 'isSample',
+          'description', 'amenities', 'images', 'imageLabels', 'videoUrls', 'brochureUrl', 'floorPlanUrl',
+          'lat', 'lng', 'coordinatesVerified',
+          'sourceName', 'sourceUrl', 'verificationEvidence', 'lastCheckedDate', 'verificationStatus',
+          'villaSpecs', 'officeSpecs', 'warehouseSpecs', 'apartmentSpecs',
           'agentId', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
         data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
-        (!('citySlug' in data) || (data.citySlug is string && data.citySlug.size() <= 60)) &&
         data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 140 &&
         data.address is string && data.address.size() >= 4 && data.address.size() <= 300 &&
-        (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() <= 16)) &&
-        (!('buildingName' in data) || (data.buildingName is string && data.buildingName.size() <= 140)) &&
-        (!('projectName' in data) || (data.projectName is string && data.projectName.size() <= 140)) &&
-        (!('developerName' in data) || (data.developerName is string && data.developerName.size() <= 140)) &&
-        data.priceInr is number && data.priceInr >= 0 && data.priceInr <= 50000000000 &&
-        (!('originalPriceInr' in data) || (data.originalPriceInr is number && data.originalPriceInr >= 0 && data.originalPriceInr <= 50000000000)) &&
-        (!('priceRangeLabel' in data) || (data.priceRangeLabel is string && data.priceRangeLabel.size() <= 140)) &&
-        (!('maintenanceMonthlyInr' in data) || (data.maintenanceMonthlyInr is number && data.maintenanceMonthlyInr >= 0 && data.maintenanceMonthlyInr <= 50000000)) &&
-        (!('brokerageFeeNote' in data) || (data.brokerageFeeNote is string && data.brokerageFeeNote.size() <= 120)) &&
-        (!('monthlyRentInr' in data) || (data.monthlyRentInr is number && data.monthlyRentInr >= 0 && data.monthlyRentInr <= 500000000)) &&
-        (!('securityDepositInr' in data) || (data.securityDepositInr is number && data.securityDepositInr >= 0 && data.securityDepositInr <= 2000000000)) &&
-        (!('priceDisplayOverride' in data) || (data.priceDisplayOverride is string && data.priceDisplayOverride.size() <= 100)) &&
+        nonNegNum(data.priceInr) &&
+        (!('monthlyRentInr' in data) || nonNegNum(data.monthlyRentInr)) &&
+        (!('securityDepositInr' in data) || nonNegNum(data.securityDepositInr)) &&
         data.listingType in ['buy', 'rent'] &&
         (!('categoryGroup' in data) || data.categoryGroup in ['Residential', 'Commercial', 'Investment']) &&
         data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
-        data.bedrooms is number && data.bedrooms >= 0 && data.bedrooms <= 30 &&
-        data.bathrooms is number && data.bathrooms >= 0 && data.bathrooms <= 30 &&
-        data.areaSqFt is number && data.areaSqFt >= 0 && data.areaSqFt <= 10000000 &&
-        (!('carpetAreaSqFt' in data) || (data.carpetAreaSqFt is number && data.carpetAreaSqFt >= 0 && data.carpetAreaSqFt <= 10000000)) &&
-        (!('builtUpAreaSqFt' in data) || (data.builtUpAreaSqFt is number && data.builtUpAreaSqFt >= 0 && data.builtUpAreaSqFt <= 10000000)) &&
-        data.parkingSpaces is number && data.parkingSpaces >= 0 && data.parkingSpaces <= 500 &&
-        data.floorInfo is string && data.floorInfo.size() <= 100 &&
-        (!('furnishing' in data) || (data.furnishing is string && data.furnishing.size() <= 60)) &&
-        (!('possessionStatus' in data) || (data.possessionStatus is string && data.possessionStatus.size() <= 60)) &&
-        (!('reraNumber' in data) || (data.reraNumber is string && data.reraNumber.size() <= 80)) &&
-        (!('nearbyLandmarks' in data) || (data.nearbyLandmarks is list && data.nearbyLandmarks.size() <= 12)) &&
-        data.availability in ['Available', 'Reserved', 'Sold', 'Leased', 'Verification Pending'] &&
+        nonNegNum(data.bedrooms) && nonNegNum(data.bathrooms) && nonNegNum(data.areaSqFt) && nonNegNum(data.parkingSpaces) &&
+        strBounded(data.floorInfo, 100) &&
+        data.availability in ['Available', 'Reserved', 'Sold', 'Leased', 'Rented', 'Currently Unavailable', 'Unavailable', 'Verification Pending', 'Draft', 'Archived'] &&
         data.featured is bool &&
         data.exclusive is bool &&
         data.isSample is bool &&
         data.description is string && data.description.size() >= 10 && data.description.size() <= 3500 &&
-        data.amenities is list && data.amenities.size() <= 24 &&
-        (data.amenities.size() == 0 || (data.amenities[0] is string && data.amenities[0].size() <= 80)) &&
-        data.images is list && data.images.size() >= 0 && data.images.size() <= 10 &&
-        (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() >= 5 && data.images[0].size() <= 350000)) &&
-        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
-        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
-        (!('coordinatesVerified' in data) || data.coordinatesVerified is bool) &&
-        (!('sourceName' in data) || (data.sourceName is string && data.sourceName.size() <= 140)) &&
-        (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 500)) &&
-        (!('lastCheckedDate' in data) || (data.lastCheckedDate is string && data.lastCheckedDate.size() <= 40)) &&
-        (!('verificationStatus' in data) || data.verificationStatus in ['Pending', 'Verified', 'Needs Rechecking', 'Expired']) &&
+        data.amenities is list && data.amenities.size() <= 24 && (data.amenities.size() == 0 || strBounded(data.amenities[0], 80)) &&
+        data.images is list && data.images.size() <= 10 && (data.images.size() == 0 || strBounded(data.images[0], 350000)) &&
+        (!('ownershipDocuments' in data) || (data.ownershipDocuments is list && data.ownershipDocuments.size() <= 10 && (data.ownershipDocuments.size() == 0 || strBounded(data.ownershipDocuments[0], 350)))) &&
+        (!('nearbyLandmarks' in data) || (data.nearbyLandmarks is list && data.nearbyLandmarks.size() <= 12 && (data.nearbyLandmarks.size() == 0 || strBounded(data.nearbyLandmarks[0], 100)))) &&
+        (!('imageLabels' in data) || (data.imageLabels is list && data.imageLabels.size() <= 10 && (data.imageLabels.size() == 0 || strBounded(data.imageLabels[0], 80)))) &&
+        (!('videoUrls' in data) || (data.videoUrls is list && data.videoUrls.size() <= 6 && (data.videoUrls.size() == 0 || strBounded(data.videoUrls[0], 500)))) &&
+        data.lat is number && data.lng is number &&
+        (!('verificationStatus' in data) || data.verificationStatus in [
+          'Draft', 'Verification Pending', 'Verified', 'Published', 'Available',
+          'Reserved', 'Sold', 'Rented', 'Unavailable', 'Archived',
+          'Verified Listing', 'Availability Confirmed', 'Price on Request',
+          'Project Information Only', 'Currently Unavailable',
+          'Pending', 'Needs Rechecking', 'Expired'
+        ]) &&
         isValidId(data.agentId) &&
         isValidId(data.ownerUid) &&
         data.createdAt is timestamp &&
@@ -190,13 +203,13 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         data.type in ['property', 'contact'] &&
-        data.propertyId is string && data.propertyId.size() <= 128 &&
-        data.propertyTitle is string && data.propertyTitle.size() <= 180 &&
-        data.agentUid is string && data.agentUid.size() <= 128 &&
+        strBounded(data.propertyId, 128) &&
+        strBounded(data.propertyTitle, 180) &&
+        strBounded(data.agentUid, 128) &&
         isValidId(data.userId) &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
         data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 160 &&
-        data.senderPhone is string && data.senderPhone.size() <= 40 &&
+        strBounded(data.senderPhone, 40) &&
         data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
         data.status in ['New', 'In Review', 'Contacted', 'Closed'] &&
         data.createdAt is timestamp &&
@@ -212,21 +225,25 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'propertyId', 'propertyTitle', 'city', 'agentUid', 'agentName',
           'userId', 'visitorName', 'visitorEmail', 'visitorPhone',
-          'visitDate', 'visitTimeSlot', 'notes', 'status', 'createdAt', 'updatedAt'
+          'visitDate', 'visitTimeSlot', 'meetingLocation', 'notes',
+          'customerFeedback', 'confirmationSentAt', 'confirmationChannel',
+          'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
-        data.propertyId is string && data.propertyId.size() >= 1 && data.propertyId.size() <= 128 &&
-        data.propertyTitle is string && data.propertyTitle.size() >= 2 && data.propertyTitle.size() <= 180 &&
-        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
-        data.agentUid is string && data.agentUid.size() <= 128 &&
-        data.agentName is string && data.agentName.size() <= 120 &&
+        strBounded(data.propertyId, 128) &&
+        strBounded(data.propertyTitle, 180) &&
+        strBounded(data.city, 80) &&
+        strBounded(data.agentUid, 128) &&
+        strBounded(data.agentName, 120) &&
         isValidId(data.userId) &&
         data.visitorName is string && data.visitorName.size() >= 1 && data.visitorName.size() <= 120 &&
-        data.visitorEmail is string && data.visitorEmail.size() >= 3 && data.visitorEmail.size() <= 160 &&
-        data.visitorPhone is string && data.visitorPhone.size() <= 40 &&
-        data.visitDate is string && data.visitDate.size() >= 4 && data.visitDate.size() <= 40 &&
-        data.visitTimeSlot is string && data.visitTimeSlot.size() >= 2 && data.visitTimeSlot.size() <= 60 &&
-        data.notes is string && data.notes.size() <= 1000 &&
+        strBounded(data.visitorEmail, 160) &&
+        strBounded(data.visitorPhone, 40) &&
+        strBounded(data.visitDate, 40) &&
+        strBounded(data.visitTimeSlot, 60) &&
+        strBounded(data.notes, 1000) &&
+        (!('meetingLocation' in data) || strBounded(data.meetingLocation, 240)) &&
+        (!('customerFeedback' in data) || strBounded(data.customerFeedback, 1000)) &&
         data.status in ['Requested', 'Confirmed', 'Completed', 'Cancelled'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -243,14 +260,20 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         isValidId(data.propertyId) &&
-        data.propertyTitle is string && data.propertyTitle.size() <= 180 &&
-        data.previousStatus is string && data.previousStatus.size() <= 40 &&
-        data.newStatus in ['Pending', 'Verified', 'Needs Rechecking', 'Expired'] &&
-        data.sourceName is string && data.sourceName.size() <= 140 &&
-        data.sourceUrl is string && data.sourceUrl.size() <= 500 &&
-        data.notes is string && data.notes.size() <= 1000 &&
+        strBounded(data.propertyTitle, 180) &&
+        strBounded(data.previousStatus, 60) &&
+        data.newStatus in [
+          'Draft', 'Verification Pending', 'Verified', 'Published', 'Available',
+          'Reserved', 'Sold', 'Rented', 'Unavailable', 'Archived',
+          'Verified Listing', 'Availability Confirmed', 'Price on Request',
+          'Project Information Only', 'Currently Unavailable',
+          'Pending', 'Needs Rechecking', 'Expired'
+        ] &&
+        strBounded(data.sourceName, 140) &&
+        strBounded(data.sourceUrl, 500) &&
+        strBounded(data.notes, 1000) &&
         isValidId(data.verifiedByUid) &&
-        data.verifiedByEmail is string && data.verifiedByEmail.size() <= 160 &&
+        strBounded(data.verifiedByEmail, 160) &&
         data.createdAt is timestamp;
     }
 
@@ -266,18 +289,13 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
-        data.entityType in ['city', 'building', 'project', 'developer'] &&
+        data.entityType in ['city', 'locality', 'building', 'project', 'developer'] &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
-        data.city is string && data.city.size() <= 80 &&
-        data.citySlug is string && data.citySlug.size() <= 60 &&
-        data.locality is string && data.locality.size() <= 140 &&
-        data.address is string && data.address.size() <= 300 &&
-        data.pinCode is string && data.pinCode.size() <= 16 &&
-        data.developerName is string && data.developerName.size() <= 140 &&
-        data.category is string && data.category.size() <= 80 &&
-        data.summary is string && data.summary.size() <= 1200 &&
-        data.status is string && data.status.size() <= 60 &&
-        data.sourceUrl is string && data.sourceUrl.size() <= 500 &&
+        strBounded(data.city, 80) &&
+        strBounded(data.citySlug, 60) &&
+        strBounded(data.locality, 140) &&
+        strBounded(data.address, 300) &&
+        strBounded(data.summary, 1200) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -295,16 +313,16 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         isValidId(data.userId) &&
-        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
-        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 40 &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
-        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
-        data.location is string && data.location.size() >= 2 && data.location.size() <= 200 &&
-        data.propertyType is string && data.propertyType.size() >= 2 && data.propertyType.size() <= 80 &&
-        data.expectedPriceInr is number && data.expectedPriceInr >= 1000 && data.expectedPriceInr <= 50000000000 &&
+        strBounded(data.ownerName, 120) &&
+        strBounded(data.phone, 40) &&
+        strBounded(data.email, 160) &&
+        strBounded(data.city, 80) &&
+        strBounded(data.location, 200) &&
+        strBounded(data.propertyType, 80) &&
+        nonNegNum(data.expectedPriceInr) &&
         data.description is string && data.description.size() >= 10 && data.description.size() <= 2500 &&
         data.images is list && data.images.size() <= 5 &&
-        (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 350000)) &&
+        (data.images.size() == 0 || strBounded(data.images[0], 350000)) &&
         data.status in ['Pending Review', 'Approved', 'Listed', 'Declined'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -319,19 +337,26 @@ service cloud.firestore {
         data.keys().hasOnly([
           'heroHeading', 'heroSubheading', 'tagline', 'contactEmail',
           'contactPhone', 'whatsappNumber', 'officeAddress', 'officeLat',
-          'officeLng', 'categories', 'updatedAt'
+          'officeLng', 'categories', 'companyLogoUrl', 'bannerImageUrl',
+          'bannerCtaLabel', 'bannerCtaLink', 'aboutHeading', 'aboutBody',
+          'directorName', 'directorDesignation', 'directorBio',
+          'announcementText', 'announcementActive',
+          'promotionalOffers', 'testimonials', 'faqs',
+          'privacyPolicy', 'termsAndConditions', 'updatedAt'
         ]) &&
-        data.heroHeading is string && data.heroHeading.size() >= 5 && data.heroHeading.size() <= 200 &&
-        data.heroSubheading is string && data.heroSubheading.size() >= 5 && data.heroSubheading.size() <= 400 &&
-        data.tagline is string && data.tagline.size() >= 3 && data.tagline.size() <= 160 &&
-        data.contactEmail is string && data.contactEmail.size() <= 160 &&
-        data.contactPhone is string && data.contactPhone.size() <= 60 &&
-        data.whatsappNumber is string && data.whatsappNumber.size() <= 60 &&
-        data.officeAddress is string && data.officeAddress.size() <= 300 &&
-        data.officeLat is number && data.officeLat >= -90 && data.officeLat <= 90 &&
-        data.officeLng is number && data.officeLng >= -180 && data.officeLng <= 180 &&
+        strBounded(data.heroHeading, 200) &&
+        strBounded(data.heroSubheading, 400) &&
+        strBounded(data.tagline, 160) &&
+        strBounded(data.contactEmail, 160) &&
+        strBounded(data.contactPhone, 60) &&
+        strBounded(data.whatsappNumber, 60) &&
+        strBounded(data.officeAddress, 300) &&
+        data.officeLat is number && data.officeLng is number &&
         data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 40 &&
-        data.categories[0] is string && data.categories[0].size() <= 80 &&
+        strBounded(data.categories[0], 80) &&
+        (!('promotionalOffers' in data) || (data.promotionalOffers is list && data.promotionalOffers.size() <= 15 && (data.promotionalOffers.size() == 0 || data.promotionalOffers[0] is map))) &&
+        (!('testimonials' in data) || (data.testimonials is list && data.testimonials.size() <= 20 && (data.testimonials.size() == 0 || data.testimonials[0] is map))) &&
+        (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30 && (data.faqs.size() == 0 || data.faqs[0] is map))) &&
         data.updatedAt is timestamp;
     }
 
@@ -339,7 +364,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
         isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        strBounded(data.email, 160) &&
         data.createdAt is timestamp;
     }
 
@@ -358,28 +383,16 @@ service cloud.firestore {
           'timeline', 'financingMode', 'sourceChannel', 'notes', 'publishToBoard',
           'assignedAgentUid', 'assignedAgentName', 'status', 'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.id) &&
-        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
-        isValidId(data.userId) &&
-        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
-        data.clientPhone is string && data.clientPhone.size() <= 40 &&
-        data.clientEmail is string && data.clientEmail.size() >= 3 && data.clientEmail.size() <= 160 &&
+        isValidId(data.id) && isValidId(data.userId) &&
+        strBounded(data.referenceCode, 40) &&
+        strBounded(data.clientName, 120) &&
+        strBounded(data.clientEmail, 160) &&
         data.listingType in ['buy', 'rent'] &&
-        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
-        data.localities is string && data.localities.size() <= 200 &&
+        strBounded(data.city, 80) &&
         data.categoryGroup in ['Residential', 'Commercial', 'Investment'] &&
-        data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
-        data.minBudgetInr is number && data.minBudgetInr >= 0 && data.minBudgetInr <= 50000000000 &&
-        data.maxBudgetInr is number && data.maxBudgetInr >= 0 && data.maxBudgetInr <= 50000000000 &&
-        data.minAreaSqFt is number && data.minAreaSqFt >= 0 && data.minAreaSqFt <= 10000000 &&
-        data.bedrooms is number && data.bedrooms >= 0 && data.bedrooms <= 30 &&
-        data.timeline is string && data.timeline.size() <= 60 &&
-        data.financingMode is string && data.financingMode.size() <= 60 &&
-        data.sourceChannel is string && data.sourceChannel.size() <= 60 &&
-        data.notes is string && data.notes.size() <= 2000 &&
+        nonNegNum(data.minBudgetInr) && nonNegNum(data.maxBudgetInr) &&
+        nonNegNum(data.minAreaSqFt) && nonNegNum(data.bedrooms) &&
         data.publishToBoard is bool &&
-        data.assignedAgentUid is string && data.assignedAgentUid.size() <= 128 &&
-        data.assignedAgentName is string && data.assignedAgentName.size() <= 120 &&
         data.status in ['New', 'Shortlisting', 'Site Visit Planned', 'Negotiation', 'Closed', 'On Hold'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -398,21 +411,11 @@ service cloud.firestore {
           'minAreaSqFt', 'bedrooms', 'timeline', 'sourceChannel', 'summary',
           'status', 'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.id) &&
-        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
-        isValidId(data.userId) &&
+        isValidId(data.id) && isValidId(data.userId) &&
         data.listingType in ['buy', 'rent'] &&
-        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
-        data.localities is string && data.localities.size() <= 200 &&
         data.categoryGroup in ['Residential', 'Commercial', 'Investment'] &&
-        data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
-        data.minBudgetInr is number && data.minBudgetInr >= 0 && data.minBudgetInr <= 50000000000 &&
-        data.maxBudgetInr is number && data.maxBudgetInr >= 0 && data.maxBudgetInr <= 50000000000 &&
-        data.minAreaSqFt is number && data.minAreaSqFt >= 0 && data.minAreaSqFt <= 10000000 &&
-        data.bedrooms is number && data.bedrooms >= 0 && data.bedrooms <= 30 &&
-        data.timeline is string && data.timeline.size() <= 60 &&
-        data.sourceChannel is string && data.sourceChannel.size() <= 60 &&
-        data.summary is string && data.summary.size() <= 400 &&
+        nonNegNum(data.minBudgetInr) && nonNegNum(data.maxBudgetInr) &&
+        strBounded(data.summary, 400) &&
         data.status in ['New', 'Shortlisting', 'Site Visit Planned', 'Negotiation', 'Closed', 'On Hold'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -433,28 +436,10 @@ service cloud.firestore {
           'scheduledDate', 'scheduledTime', 'checkInTime', 'checkOutTime',
           'status', 'notes', 'linkedRequirementId', 'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.id) &&
-        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
-        isValidId(data.userId) &&
-        data.officeBranch is string && data.officeBranch.size() >= 2 && data.officeBranch.size() <= 140 &&
-        data.visitorName is string && data.visitorName.size() >= 1 && data.visitorName.size() <= 120 &&
-        data.visitorPhone is string && data.visitorPhone.size() <= 40 &&
-        data.visitorEmail is string && data.visitorEmail.size() <= 160 &&
-        data.companyName is string && data.companyName.size() <= 140 &&
-        data.visitorType is string && data.visitorType.size() >= 2 && data.visitorType.size() <= 80 &&
-        data.visitPurpose is string && data.visitPurpose.size() >= 2 && data.visitPurpose.size() <= 120 &&
-        data.preferredCity is string && data.preferredCity.size() <= 80 &&
-        data.budgetSummary is string && data.budgetSummary.size() <= 120 &&
-        data.requirementSummary is string && data.requirementSummary.size() <= 1000 &&
-        data.hostAgentUid is string && data.hostAgentUid.size() <= 128 &&
-        data.hostAgentName is string && data.hostAgentName.size() <= 120 &&
-        data.scheduledDate is string && data.scheduledDate.size() <= 40 &&
-        data.scheduledTime is string && data.scheduledTime.size() <= 60 &&
-        data.checkInTime is string && data.checkInTime.size() <= 60 &&
-        data.checkOutTime is string && data.checkOutTime.size() <= 60 &&
+        isValidId(data.id) && isValidId(data.userId) &&
+        strBounded(data.officeBranch, 140) &&
+        strBounded(data.visitorName, 120) &&
         data.status in ['Scheduled', 'Checked In', 'In Meeting', 'Completed', 'No Show', 'Cancelled'] &&
-        data.notes is string && data.notes.size() <= 1500 &&
-        data.linkedRequirementId is string && data.linkedRequirementId.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -470,25 +455,130 @@ service cloud.firestore {
           'preferredCity', 'hostAgentName', 'scheduledDate', 'scheduledTime',
           'status', 'createdAt', 'updatedAt'
         ]) &&
-        isValidId(data.id) &&
-        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
-        isValidId(data.userId) &&
-        data.officeBranch is string && data.officeBranch.size() >= 2 && data.officeBranch.size() <= 140 &&
-        data.visitorType is string && data.visitorType.size() >= 2 && data.visitorType.size() <= 80 &&
-        data.visitPurpose is string && data.visitPurpose.size() >= 2 && data.visitPurpose.size() <= 120 &&
-        data.preferredCity is string && data.preferredCity.size() <= 80 &&
-        data.hostAgentName is string && data.hostAgentName.size() <= 120 &&
-        data.scheduledDate is string && data.scheduledDate.size() <= 40 &&
-        data.scheduledTime is string && data.scheduledTime.size() <= 60 &&
+        isValidId(data.id) && isValidId(data.userId) &&
+        strBounded(data.officeBranch, 140) &&
         data.status in ['Scheduled', 'Checked In', 'In Meeting', 'Completed', 'No Show', 'Cancelled'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
-    // /users/{userId} — PII strictly isolated to owner or Admin
+    function isValidStaffMember(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'phone', 'designation', 'staffRole', 'active',
+          'invitedByUid', 'invitedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'designation', 'staffRole', 'active',
+          'invitedByUid', 'invitedByEmail', 'inviteId', 'mfaEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        strBounded(data.name, 120) &&
+        strBounded(data.email, 160) &&
+        strBounded(data.phone, 40) &&
+        strBounded(data.designation, 140) &&
+        data.staffRole in ['Super Admin', 'Property Manager', 'Sales Executive', 'Accountant', 'Content Manager'] &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'name', 'phone', 'designation', 'staffRole', 'status',
+          'invitedByUid', 'invitedByEmail', 'acceptedUid', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'name', 'phone', 'designation', 'staffRole', 'status',
+          'invitedByUid', 'invitedByEmail', 'acceptedUid', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.invitedByUid) &&
+        strBounded(data.email, 160) &&
+        strBounded(data.name, 120) &&
+        data.staffRole in ['Super Admin', 'Property Manager', 'Sales Executive', 'Accountant', 'Content Manager'] &&
+        data.status in ['Pending', 'Accepted', 'Revoked', 'Expired'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCrmLead(data) {
+      return data.keys().hasAll([
+          'id', 'customerName', 'phone', 'email', 'preferredCity',
+          'interestedPropertyId', 'interestedPropertyTitle', 'propertyCategory',
+          'budgetInr', 'requirementType', 'enquiryDate', 'followUpDate',
+          'stage', 'notes', 'assignedStaffUid', 'assignedStaffName', 'sourceEnquiryId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'customerName', 'phone', 'email', 'preferredCity',
+          'interestedPropertyId', 'interestedPropertyTitle', 'propertyCategory',
+          'budgetInr', 'requirementType', 'enquiryDate', 'followUpDate',
+          'stage', 'notes', 'assignedStaffUid', 'assignedStaffName', 'sourceEnquiryId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        strBounded(data.customerName, 120) &&
+        strBounded(data.phone, 40) &&
+        strBounded(data.email, 160) &&
+        nonNegNum(data.budgetInr) &&
+        data.requirementType in ['buy', 'rent'] &&
+        data.stage in ['New Lead', 'Contacted', 'Interested', 'Site Visit', 'Negotiation', 'Deal Closed'] &&
+        strBounded(data.notes, 2000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'transactionType', 'propertyId', 'propertyTitle', 'city', 'clientName',
+          'dealValueInr', 'commissionRatePct', 'commissionAmountInr',
+          'bookingAmountInr', 'paidAmountInr', 'pendingAmountInr', 'expenseAmountInr',
+          'paymentStatus', 'transactionDate', 'agreementPeriod', 'notes',
+          'recordedByUid', 'recordedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'transactionType', 'propertyId', 'propertyTitle', 'city', 'clientName',
+          'dealValueInr', 'commissionRatePct', 'commissionAmountInr',
+          'bookingAmountInr', 'paidAmountInr', 'pendingAmountInr', 'expenseAmountInr',
+          'paymentStatus', 'transactionDate', 'agreementPeriod', 'notes',
+          'recordedByUid', 'recordedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.recordedByUid) &&
+        data.transactionType in ['Property Sale', 'Rental Agreement', 'Booking Amount', 'Commission', 'Business Expense'] &&
+        strBounded(data.clientName, 120) &&
+        nonNegNum(data.dealValueInr) &&
+        nonNegNum(data.commissionRatePct) &&
+        nonNegNum(data.commissionAmountInr) &&
+        nonNegNum(data.bookingAmountInr) &&
+        nonNegNum(data.paidAmountInr) &&
+        nonNegNum(data.pendingAmountInr) &&
+        nonNegNum(data.expenseAmountInr) &&
+        data.paymentStatus in ['Paid', 'Pending', 'Partial', 'Refunded'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+          'action', 'targetType', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+          'action', 'targetType', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.actorUid) &&
+        strBounded(data.action, 80) &&
+        strBounded(data.summary, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    // /users/{userId} — PII strictly isolated to owner or Staff
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAnyStaff());
+      allow list: if hasStaffRole(['Super Admin', 'Sales Executive']);
 
       allow create: if isVerified() &&
         isValidId(userId) &&
@@ -498,7 +588,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (request.auth.uid == userId && incoming().role == 'buyer') ||
-          isAdmin()
+          isSuperAdmin()
         );
 
       allow update: if isVerified() &&
@@ -508,7 +598,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             isOwner(userId) &&
             incoming().role == existing().role &&
@@ -517,7 +607,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     // /agents/{agentId} — Public business directory
@@ -531,7 +621,7 @@ service cloud.firestore {
         incoming().id == agentId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        isPropertyManager();
 
       allow update: if isVerified() &&
         isValidId(agentId) &&
@@ -541,7 +631,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isPropertyManager() ||
           (
             request.auth.uid == existing().uid &&
             incoming().active == existing().active &&
@@ -549,7 +639,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(agentId) && isAdmin();
+      allow delete: if isValidId(agentId) && isSuperAdmin();
     }
 
     // /properties/{propertyId} — Public real estate marketplace
@@ -564,7 +654,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isPropertyManager() ||
           (isAgent() && incoming().ownerUid == request.auth.uid && incoming().featured == false)
         );
 
@@ -576,21 +666,24 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isPropertyManager() ||
           (
             isAgent() &&
             existing().ownerUid == request.auth.uid &&
             incoming().featured == existing().featured &&
             incoming().exclusive == existing().exclusive &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'city', 'citySlug', 'locality', 'address', 'pinCode',
-              'buildingName', 'projectName', 'developerName',
-              'priceInr', 'monthlyRentInr', 'securityDepositInr', 'priceDisplayOverride',
-              'listingType', 'categoryGroup', 'category',
+              'propertyCode', 'title', 'city', 'state', 'citySlug', 'locality', 'address', 'pinCode',
+              'googleMapsUrl', 'buildingName', 'projectName', 'developerName',
+              'priceInr', 'originalPriceInr', 'priceRangeLabel', 'maintenanceMonthlyInr', 'brokerageFeeNote',
+              'monthlyRentInr', 'securityDepositInr', 'priceDisplayOverride',
+              'listingType', 'ownershipType', 'categoryGroup', 'category',
               'bedrooms', 'bathrooms', 'areaSqFt', 'carpetAreaSqFt', 'builtUpAreaSqFt',
-              'parkingSpaces', 'floorInfo', 'furnishing', 'possessionStatus', 'reraNumber',
-              'nearbyLandmarks', 'availability', 'description', 'amenities', 'images',
-              'lat', 'lng', 'coordinatesVerified', 'sourceName', 'sourceUrl', 'lastCheckedDate',
+              'parkingSpaces', 'floorInfo', 'furnishing', 'possessionStatus', 'possessionDate', 'reraNumber',
+              'ownershipDocuments', 'nearbyLandmarks', 'availability', 'description', 'amenities',
+              'images', 'imageLabels', 'videoUrls', 'brochureUrl', 'floorPlanUrl',
+              'villaSpecs', 'officeSpecs', 'warehouseSpecs', 'apartmentSpecs',
+              'lat', 'lng', 'coordinatesVerified', 'sourceName', 'sourceUrl', 'verificationEvidence', 'lastCheckedDate',
               'updatedAt'
             ])
           )
@@ -598,17 +691,17 @@ service cloud.firestore {
 
       allow delete: if isVerified() &&
         isValidId(propertyId) &&
-        (isAdmin() || (isAgent() && existing().ownerUid == request.auth.uid));
+        (isPropertyManager() || (isAgent() && existing().ownerUid == request.auth.uid));
     }
 
     // /enquiries/{enquiryId} — Customer enquiries
     match /enquiries/{enquiryId} {
       allow get: if isSignedIn() &&
         isValidId(enquiryId) &&
-        (existing().userId == request.auth.uid || existing().agentUid == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || existing().agentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow list: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || resource.data.agentUid == request.auth.uid || isAdmin());
+        (resource.data.userId == request.auth.uid || resource.data.agentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow create: if isVerified() &&
         isValidId(enquiryId) &&
@@ -627,7 +720,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (
             existing().agentUid == request.auth.uid &&
             existing().status != 'Closed' &&
@@ -635,17 +728,17 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(enquiryId) && isAdmin();
+      allow delete: if isValidId(enquiryId) && isSuperAdmin();
     }
 
     // /siteVisits/{visitId} — Scheduled physical or virtual property tours
     match /siteVisits/{visitId} {
       allow get: if isSignedIn() &&
         isValidId(visitId) &&
-        (existing().userId == request.auth.uid || existing().agentUid == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || existing().agentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow list: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || resource.data.agentUid == request.auth.uid || isAdmin());
+        (resource.data.userId == request.auth.uid || resource.data.agentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow create: if isVerified() &&
         isValidId(visitId) &&
@@ -655,7 +748,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (incoming().userId == request.auth.uid && incoming().status == 'Requested') ||
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (isAgent() && incoming().agentUid == request.auth.uid)
         );
 
@@ -667,10 +760,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (
             existing().agentUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'visitDate', 'visitTimeSlot', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'visitDate', 'visitTimeSlot', 'meetingLocation',
+              'notes', 'customerFeedback', 'confirmationSentAt', 'confirmationChannel', 'updatedAt'
+            ])
           ) ||
           (
             existing().userId == request.auth.uid &&
@@ -679,13 +775,13 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(visitId) && isAdmin();
+      allow delete: if isValidId(visitId) && isSuperAdmin();
     }
 
     // /verificationRecords/{recordId} — Admin verification audit trail
     match /verificationRecords/{recordId} {
-      allow get: if isValidId(recordId) && (isAdmin() || isAgent());
-      allow list: if isAdmin() || isAgent();
+      allow get: if isValidId(recordId) && (isPropertyManager() || isAgent());
+      allow list: if isPropertyManager() || isAgent();
 
       allow create: if isVerified() &&
         isValidId(recordId) &&
@@ -693,13 +789,13 @@ service cloud.firestore {
         incoming().id == recordId &&
         incoming().verifiedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        isAdmin();
+        isPropertyManager();
 
       allow update: if false;
-      allow delete: if isValidId(recordId) && isAdmin();
+      allow delete: if isValidId(recordId) && isSuperAdmin();
     }
 
-    // /directoryEntities/{entityId} — Cities, buildings, projects, developers catalog
+    // /directoryEntities/{entityId} — Cities, localities, buildings, projects, developers catalog
     match /directoryEntities/{entityId} {
       allow get: if isValidId(entityId);
       allow list: if true;
@@ -710,7 +806,7 @@ service cloud.firestore {
         incoming().id == entityId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        hasStaffRole(['Super Admin', 'Property Manager', 'Content Manager']);
 
       allow update: if isVerified() &&
         isValidId(entityId) &&
@@ -718,19 +814,19 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        hasStaffRole(['Super Admin', 'Property Manager', 'Content Manager']);
 
-      allow delete: if isValidId(entityId) && isAdmin();
+      allow delete: if isValidId(entityId) && hasStaffRole(['Super Admin', 'Property Manager', 'Content Manager']);
     }
 
     // /sellerSubmissions/{submissionId} — Sell With Us owner submissions
     match /sellerSubmissions/{submissionId} {
       allow get: if isSignedIn() &&
         isValidId(submissionId) &&
-        (existing().userId == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || isSalesOrPropertyStaff());
 
       allow list: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || isAdmin());
+        (resource.data.userId == request.auth.uid || isSalesOrPropertyStaff());
 
       allow create: if isVerified() &&
         isValidId(submissionId) &&
@@ -748,12 +844,12 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        isSalesOrPropertyStaff();
 
-      allow delete: if isValidId(submissionId) && isAdmin();
+      allow delete: if isValidId(submissionId) && isSuperAdmin();
     }
 
-    // /siteContent/{docId} — Editable brand content & categories
+    // /siteContent/{docId} — Editable brand content, CMS, legal pages & categories
     match /siteContent/{docId} {
       allow get: if isValidId(docId);
       allow list: if true;
@@ -762,25 +858,25 @@ service cloud.firestore {
         isValidId(docId) &&
         isValidSiteContent(incoming()) &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        isContentManager();
 
       allow update: if isVerified() &&
         isValidId(docId) &&
         isValidSiteContent(incoming()) &&
         incoming().updatedAt == request.time &&
-        isAdmin();
+        isContentManager();
 
-      allow delete: if isValidId(docId) && isAdmin();
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
 
     // /clientRequirements/{reqId} — Private real-time client property requirements (PII isolated)
     match /clientRequirements/{reqId} {
       allow get: if isSignedIn() &&
         isValidId(reqId) &&
-        (existing().userId == request.auth.uid || existing().assignedAgentUid == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || existing().assignedAgentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow list: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || resource.data.assignedAgentUid == request.auth.uid || isAdmin());
+        (resource.data.userId == request.auth.uid || resource.data.assignedAgentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow create: if isVerified() &&
         isValidId(reqId) &&
@@ -790,7 +886,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (incoming().userId == request.auth.uid && incoming().status == 'New') ||
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (isAgent() && incoming().assignedAgentUid == request.auth.uid)
         );
 
@@ -802,7 +898,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (
             existing().assignedAgentUid == request.auth.uid &&
             existing().status != 'Closed' &&
@@ -817,7 +913,7 @@ service cloud.firestore {
 
       allow delete: if isVerified() &&
         isValidId(reqId) &&
-        (isAdmin() || existing().userId == request.auth.uid);
+        (isSuperAdmin() || existing().userId == request.auth.uid);
     }
 
     // /publicRequirements/{reqId} — Zero-PII live client demand board
@@ -833,7 +929,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().userId == request.auth.uid ||
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           isAgent()
         );
 
@@ -845,7 +941,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           isAgent() ||
           (
             existing().userId == request.auth.uid &&
@@ -855,17 +951,17 @@ service cloud.firestore {
 
       allow delete: if isVerified() &&
         isValidId(reqId) &&
-        (isAdmin() || existing().userId == request.auth.uid);
+        (isSuperAdmin() || existing().userId == request.auth.uid);
     }
 
     // /officeVisitors/{visitorId} — Private real-time office walk-in & visitor register (PII isolated)
     match /officeVisitors/{visitorId} {
       allow get: if isSignedIn() &&
         isValidId(visitorId) &&
-        (existing().userId == request.auth.uid || existing().hostAgentUid == request.auth.uid || isAdmin());
+        (existing().userId == request.auth.uid || existing().hostAgentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow list: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || resource.data.hostAgentUid == request.auth.uid || isAdmin());
+        (resource.data.userId == request.auth.uid || resource.data.hostAgentUid == request.auth.uid || isSalesOrPropertyStaff());
 
       allow create: if isVerified() &&
         isValidId(visitorId) &&
@@ -875,7 +971,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (incoming().userId == request.auth.uid && incoming().status == 'Scheduled') ||
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (isAgent() && incoming().hostAgentUid == request.auth.uid)
         );
 
@@ -887,7 +983,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           (
             existing().hostAgentUid == request.auth.uid &&
             existing().status != 'Completed' &&
@@ -902,7 +998,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(visitorId) && isAdmin();
+      allow delete: if isValidId(visitorId) && isSuperAdmin();
     }
 
     // /officeDeskFeed/{visitorId} — Zero-PII live office reception desk feed
@@ -918,7 +1014,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().userId == request.auth.uid ||
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           isAgent()
         );
 
@@ -930,7 +1026,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isSalesOrPropertyStaff() ||
           isAgent() ||
           (
             existing().userId == request.auth.uid &&
@@ -939,23 +1035,178 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(visitorId) && isAdmin();
+      allow delete: if isValidId(visitorId) && isSuperAdmin();
     }
 
-    // /admins/{userId} — Admin registry
+    // /admins/{userId} — Legacy Super Admin registry
     match /admins/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
 
       allow create: if isVerified() &&
         isValidId(userId) &&
         isValidAdminRecord(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
-        isAdmin();
+        isSuperAdmin();
 
       allow update: if false;
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // /staffMembers/{userId} — RBAC Staff & Super Admin registry
+    match /staffMembers/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAnyStaff());
+      allow list: if isAnyStaff();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isValidStaffMember(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            'inviteId' in incoming() &&
+            isValidId(incoming().inviteId) &&
+            exists(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteId)) &&
+            get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteId)).data.status == 'Pending' &&
+            get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteId)).data.email == request.auth.token.email &&
+            get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteId)).data.staffRole == incoming().staffRole &&
+            incoming().email == request.auth.token.email &&
+            incoming().active == true
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidStaffMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().staffRole == existing().staffRole &&
+            incoming().active == existing().active &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'designation', 'mfaEnabled', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // /staffInvites/{inviteId} — Invitation-based staff setup
+    match /staffInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isSuperAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+
+      allow list: if isSuperAdmin() || (
+        isVerified() && resource.data.email == request.auth.token.email
+      );
+
+      allow create: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().staffRole == existing().staffRole &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            existing().status == 'Pending' &&
+            existing().email == request.auth.token.email &&
+            incoming().status == 'Accepted' &&
+            incoming().acceptedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && isSuperAdmin();
+    }
+
+    // /crmLeads/{leadId} — Restricted CRM pipeline & client follow-ups
+    match /crmLeads/{leadId} {
+      allow get: if isValidId(leadId) && isSalesOrPropertyStaff();
+      allow list: if isSalesOrPropertyStaff();
+
+      allow create: if isVerified() &&
+        isValidId(leadId) &&
+        isValidCrmLead(incoming()) &&
+        incoming().id == leadId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isSalesOrPropertyStaff();
+
+      allow update: if isVerified() &&
+        isValidId(leadId) &&
+        isValidCrmLead(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isSalesOrPropertyStaff();
+
+      allow delete: if isValidId(leadId) && isSuperAdmin();
+    }
+
+    // /financialTransactions/{txId} — Restricted sales, rental & expense ledger
+    match /financialTransactions/{txId} {
+      allow get: if isValidId(txId) && isAccountant();
+      allow list: if isAccountant();
+
+      allow create: if isVerified() &&
+        isValidId(txId) &&
+        isValidFinancialTransaction(incoming()) &&
+        incoming().id == txId &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAccountant();
+
+      allow update: if isVerified() &&
+        isValidId(txId) &&
+        isValidFinancialTransaction(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAccountant();
+
+      allow delete: if isValidId(txId) && isSuperAdmin();
+    }
+
+    // /auditLogs/{logId} — Immutable administrative activity logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAnyStaff();
+
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

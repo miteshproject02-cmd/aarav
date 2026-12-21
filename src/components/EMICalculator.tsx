@@ -5,6 +5,7 @@ import { formatINR } from '../lib/format';
 interface EMICalculatorProps {
   propertyPriceInr: number;
   city: string;
+  editablePrice?: boolean;
 }
 
 const STATE_STAMP_DUTY: Record<string, { state: string; ratePct: number }> = {
@@ -22,13 +23,21 @@ const STATE_STAMP_DUTY: Record<string, { state: string; ratePct: number }> = {
   jaipur: { state: 'Rajasthan', ratePct: 6.0 },
 };
 
-export const EMICalculator: React.FC<EMICalculatorProps> = ({ propertyPriceInr, city }) => {
-  const basePrice = propertyPriceInr > 0 ? propertyPriceInr : 15000000;
+export const EMICalculator: React.FC<EMICalculatorProps> = ({
+  propertyPriceInr,
+  city,
+  editablePrice = false,
+}) => {
+  const initialPrice = propertyPriceInr > 0 ? propertyPriceInr : 15000000;
+  const [customPrice, setCustomPrice] = useState(initialPrice);
+  const [selectedCity, setSelectedCity] = useState(city || 'Indore');
+  const basePrice = editablePrice ? customPrice : initialPrice;
+  const activeCity = editablePrice ? selectedCity : city;
   const [downPaymentPct, setDownPaymentPct] = useState(20);
   const [interestRate, setInterestRate] = useState(8.6);
   const [tenureYears, setTenureYears] = useState(20);
 
-  const stampInfo = STATE_STAMP_DUTY[city.toLowerCase()] || { state: 'India Avg', ratePct: 6.0 };
+  const stampInfo = STATE_STAMP_DUTY[activeCity.toLowerCase()] || { state: 'India Avg', ratePct: 6.0 };
 
   const calc = useMemo(() => {
     const downPayment = Math.round((basePrice * downPaymentPct) / 100);
@@ -69,14 +78,53 @@ export const EMICalculator: React.FC<EMICalculatorProps> = ({ propertyPriceInr, 
             EMI & Stamp Duty Calculator
           </h2>
         </div>
-        <p className="text-xs font-mono text-[#5C5C5C]">
-          Property Value: <strong className="text-[#171717]">{formatINR(basePrice)}</strong>
-        </p>
+        <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#5C5C5C]">
+          {editablePrice && (
+            <select
+              value={selectedCity}
+              onChange={(e) => setSelectedCity(e.target.value)}
+              aria-label="Select city for stamp duty rate"
+              className="px-2.5 py-1.5 bg-[#F8F6F1] border border-[#D8D5CE] text-xs font-sans text-[#171717]"
+            >
+              {Object.keys(STATE_STAMP_DUTY).map((key) => {
+                const label = key.replace(/\b\w/g, (ch) => ch.toUpperCase());
+                return (
+                  <option key={key} value={label}>
+                    {label} ({STATE_STAMP_DUTY[key].state})
+                  </option>
+                );
+              })}
+            </select>
+          )}
+          <span>
+            Property Value: <strong className="text-[#171717]">{formatINR(basePrice)}</strong>
+          </span>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
         {/* Sliders */}
         <div className="md:col-span-6 space-y-5">
+          {editablePrice && (
+            <div>
+              <div className="flex justify-between text-xs mb-1.5">
+                <span className="text-[#525252]">Property Value</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatINR(customPrice)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={2500000}
+                max={250000000}
+                step={500000}
+                value={customPrice}
+                onChange={(e) => setCustomPrice(Number(e.target.value))}
+                className="w-full accent-[#C6A66B]"
+              />
+            </div>
+          )}
+
           <div>
             <div className="flex justify-between text-xs mb-1.5">
               <span className="text-[#525252]">Down Payment ({downPaymentPct}%)</span>

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -15,6 +15,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -33,18 +34,34 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
+  CITY_MARKETS,
   DEFAULT_SITE_CONTENT,
+  EDITORIAL_BRAND_IMAGES,
   SAMPLE_AGENTS,
   SAMPLE_PROPERTIES,
 } from '../data/sampleData';
-import { generateReferenceCode, generateSafeId, slugifyCity, truncateText } from '../lib/format';
+import {
+  generateReferenceCode,
+  generateSafeId,
+  hasVerificationEvidence,
+  isPubliclyHiddenStatus,
+  isVerifiedBadgeEligible,
+  normalizeVerificationStatus,
+  slugifyCity,
+  truncateText,
+} from '../lib/format';
 import {
   AgentProfile,
+  AuditLogEntry,
   CategoryGroup,
+  CityMarket,
   ClientRequirement,
+  CrmLead,
+  CrmStage,
   DirectoryEntity,
   Enquiry,
   EnquiryStatus,
+  FinancialTransaction,
   ListingType,
   OfficeDeskEntry,
   OfficeVisitor,
@@ -57,6 +74,9 @@ import {
   SiteContent,
   SiteVisit,
   SiteVisitStatus,
+  StaffInvite,
+  StaffMember,
+  StaffRole,
   UserProfile,
   UserRole,
   VerificationRecord,
@@ -66,20 +86,101 @@ import {
 const LOCAL_FAV_KEY = 'aurelia_estates_favorites_v2';
 const LOCAL_RECENT_KEY = 'aurelia_estates_recent_v2';
 const LOCAL_COMPARE_KEY = 'aurelia_estates_compare_v2';
+const STAFF_IDLE_LIMIT_MS = 30 * 60 * 1000; // 30 minutes
+const STAFF_WARN_BEFORE_MS = 2 * 60 * 1000; // warn 2 mins before expiry
+
+export type AdminTabKey =
+  | 'overview'
+  | 'properties'
+  | 'verification'
+  | 'crm'
+  | 'visits'
+  | 'finance'
+  | 'content'
+  | 'cities'
+  | 'bulk'
+  | 'staff'
+  | 'security'
+  | 'requirements'
+  | 'visitors'
+  | 'brokers'
+  | 'sellers'
+  | 'enquiries';
+
+const ROLE_TAB_ACCESS: Record<StaffRole, AdminTabKey[]> = {
+  'Super Admin': [
+    'overview',
+    'properties',
+    'verification',
+    'crm',
+    'visits',
+    'finance',
+    'content',
+    'cities',
+    'bulk',
+    'staff',
+    'security',
+    'requirements',
+    'visitors',
+    'brokers',
+    'sellers',
+    'enquiries',
+  ],
+  'Property Manager': [
+    'overview',
+    'properties',
+    'verification',
+    'crm',
+    'visits',
+    'cities',
+    'bulk',
+    'requirements',
+    'visitors',
+    'brokers',
+    'sellers',
+    'enquiries',
+  ],
+  'Sales Executive': [
+    'overview',
+    'crm',
+    'visits',
+    'requirements',
+    'visitors',
+    'sellers',
+    'enquiries',
+  ],
+  Accountant: ['overview', 'finance'],
+  'Content Manager': ['overview', 'content', 'cities'],
+};
 
 type PropertySaveInput = Omit<
   Property,
   'id' | 'createdAt' | 'updatedAt' | 'ownerUid' | 'isLocalOnly'
 >;
 
+export interface BulkPropertyUpdateInput {
+  verificationStatus?: VerificationStatus;
+  availability?: Property['availability'];
+  priceAdjustmentPct?: number;
+  priceAdjustmentFlat?: number;
+  featured?: boolean;
+}
+
 interface AppContextValue {
   authReady: boolean;
   firebaseUser: User | null;
   userProfile: UserProfile | null;
+  currentStaffMember: StaffMember | null;
+  currentStaffRole: StaffRole | null;
+  isSuperAdmin: boolean;
   isAdmin: boolean;
   isAgent: boolean;
+  canAccessTab: (tab: AdminTabKey) => boolean;
+  sessionExpiringSoon: boolean;
   loadingData: boolean;
   properties: Property[];
+  publicProperties: Property[];
+  cities: CityMarket[];
   agents: AgentProfile[];
   directoryEntities: DirectoryEntity[];
   siteContent: SiteContent;
@@ -100,6 +201,12 @@ interface AppContextValue {
   allRequirements: ClientRequirement[];
   allOfficeVisitors: OfficeVisitor[];
   verificationRecords: VerificationRecord[];
+  staffMembers: StaffMember[];
+  staffInvites: StaffInvite[];
+  myPendingInvites: StaffInvite[];
+  crmLeads: CrmLead[];
+  financialTransactions: FinancialTransaction[];
+  auditLogs: AuditLogEntry[];
   quotaExceeded: boolean;
   toastMessage: string | null;
   showToast: (msg: string) => void;
@@ -139,6 +246,21 @@ interface AppContextValue {
     visitId: string,
     status: SiteVisitStatus,
     updates?: { visitDate?: string; visitTimeSlot?: string; notes?: string }
+  ) => Promise<void>;
+  updateSiteVisitDetails: (
+    visitId: string,
+    updates: {
+      status?: SiteVisitStatus;
+      visitDate?: string;
+      visitTimeSlot?: string;
+      agentUid?: string;
+      agentName?: string;
+      meetingLocation?: string;
+      notes?: string;
+      customerFeedback?: string;
+      confirmationSentAt?: string;
+      confirmationChannel?: string;
+    }
   ) => Promise<void>;
   submitClientRequirement: (payload: {
     clientName: string;
@@ -209,6 +331,7 @@ interface AppContextValue {
   }) => Promise<SellerSubmission>;
   saveProperty: (propertyData: PropertySaveInput, existingId?: string) => Promise<string>;
   bulkImportProperties: (items: PropertySaveInput[]) => Promise<number>;
+  bulkUpdateProperties: (ids: string[], updates: BulkPropertyUpdateInput) => Promise<number>;
   updatePropertyVerificationStatus: (
     property: Property,
     newStatus: VerificationStatus,
@@ -234,6 +357,38 @@ interface AppContextValue {
   updateSellerSubmissionStatus: (submissionId: string, status: SellerSubmissionStatus) => Promise<void>;
   updateUserRole: (targetUid: string, role: UserRole) => Promise<void>;
   seedSampleCatalogToFirestore: () => Promise<number>;
+  logAuditEvent: (action: string, targetType: string, targetId: string, summary: string) => Promise<void>;
+  createStaffInvite: (payload: {
+    name: string;
+    email: string;
+    phone: string;
+    designation: string;
+    staffRole: StaffRole;
+  }) => Promise<StaffInvite>;
+  fetchInviteById: (inviteId: string) => Promise<StaffInvite | null>;
+  acceptStaffInvite: (inviteId: string) => Promise<StaffMember>;
+  revokeStaffInvite: (inviteId: string) => Promise<void>;
+  updateStaffMemberRole: (uid: string, staffRole: StaffRole) => Promise<void>;
+  toggleStaffActive: (uid: string, active: boolean) => Promise<void>;
+  saveCrmLead: (
+    payload: Omit<CrmLead, 'id' | 'createdAt' | 'updatedAt'>,
+    existingId?: string
+  ) => Promise<string>;
+  updateCrmLeadStage: (
+    leadId: string,
+    stage: CrmStage,
+    notes?: string,
+    followUpDate?: string
+  ) => Promise<void>;
+  deleteCrmLead: (leadId: string) => Promise<void>;
+  promoteEnquiryToCrm: (enquiry: Enquiry) => Promise<string>;
+  saveFinancialTransaction: (
+    payload: Omit<FinancialTransaction, 'id' | 'recordedByUid' | 'recordedByName' | 'createdAt' | 'updatedAt'>,
+    existingId?: string
+  ) => Promise<string>;
+  deleteFinancialTransaction: (txId: string) => Promise<void>;
+  exportFullDatabaseBackup: () => Record<string, unknown>;
+  restoreDatabaseBackup: (backupPayload: Record<string, unknown>) => Promise<number>;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -249,10 +404,21 @@ function readLocalList(key: string): string[] {
   }
 }
 
+function cleanOptionalObject<T extends Record<string, unknown>>(obj?: T): Record<string, unknown> | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'number' && (!Number.isFinite(val) || val < 0)) continue;
+    cleaned[key] = typeof val === 'string' ? truncateText(val, 160) : val;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 function sanitizePropertyPayload(
   propertyData: PropertySaveInput,
   id: string,
-  isAdmin: boolean
+  canManageFeatured: boolean
 ) {
   const listingType = propertyData.listingType === 'rent' ? 'rent' : 'buy';
   const salePrice =
@@ -274,14 +440,22 @@ function sanitizePropertyPayload(
       ? Math.max(0, Math.min(2000000000, Number(propertyData.securityDepositInr) || 0))
       : 0;
 
+  const cleanVilla = cleanOptionalObject(propertyData.villaSpecs as Record<string, unknown> | undefined);
+  const cleanOffice = cleanOptionalObject(propertyData.officeSpecs as Record<string, unknown> | undefined);
+  const cleanWarehouse = cleanOptionalObject(propertyData.warehouseSpecs as Record<string, unknown> | undefined);
+  const cleanApartment = cleanOptionalObject(propertyData.apartmentSpecs as Record<string, unknown> | undefined);
+
   return {
     id,
+    propertyCode: truncateText(propertyData.propertyCode || id, 40),
     title: truncateText(propertyData.title || 'Untitled Property', 180),
     city: truncateText(propertyData.city || 'Indore', 80),
+    state: truncateText(propertyData.state || '', 80),
     citySlug: truncateText(propertyData.citySlug || slugifyCity(propertyData.city || 'Indore'), 60),
     locality: truncateText(propertyData.locality || 'Central Corridor', 140),
     address: truncateText(propertyData.address || 'Address available on request', 300),
     pinCode: truncateText(propertyData.pinCode || '', 16),
+    googleMapsUrl: truncateText(propertyData.googleMapsUrl || '', 500),
     buildingName: truncateText(propertyData.buildingName || '', 140),
     projectName: truncateText(propertyData.projectName || '', 140),
     developerName: truncateText(propertyData.developerName || '', 140),
@@ -294,6 +468,7 @@ function sanitizePropertyPayload(
     securityDepositInr: securityDeposit,
     priceDisplayOverride: truncateText(propertyData.priceDisplayOverride || '', 100),
     listingType,
+    ownershipType: truncateText(propertyData.ownershipType || '', 80),
     categoryGroup: propertyData.categoryGroup || 'Residential',
     category: truncateText(propertyData.category || 'Luxury Villas', 80),
     bedrooms: Math.max(0, Math.min(30, Number(propertyData.bedrooms) || 0)),
@@ -305,14 +480,19 @@ function sanitizePropertyPayload(
     floorInfo: truncateText(propertyData.floorInfo || 'Not Disclosed', 100),
     furnishing: propertyData.furnishing || 'Not Disclosed',
     possessionStatus: propertyData.possessionStatus || 'Not Disclosed',
+    possessionDate: truncateText(propertyData.possessionDate || '', 40),
     reraNumber: truncateText(propertyData.reraNumber || 'Not disclosed', 80),
+    ownershipDocuments: (propertyData.ownershipDocuments || [])
+      .map((d) => truncateText(d, 350))
+      .filter(Boolean)
+      .slice(0, 10),
     nearbyLandmarks: (propertyData.nearbyLandmarks || [])
       .map((l) => truncateText(l, 80))
       .filter(Boolean)
       .slice(0, 12),
     availability: propertyData.availability || 'Verification Pending',
-    featured: isAdmin ? Boolean(propertyData.featured) : false,
-    exclusive: isAdmin ? Boolean(propertyData.exclusive) : false,
+    featured: canManageFeatured ? Boolean(propertyData.featured) : false,
+    exclusive: canManageFeatured ? Boolean(propertyData.exclusive) : false,
     isSample: Boolean(propertyData.isSample),
     description: truncateText(
       propertyData.description || 'Verified property details available through AURELIA ESTATES advisory.',
@@ -323,17 +503,31 @@ function sanitizePropertyPayload(
       .filter(Boolean)
       .slice(0, 24),
     images: (propertyData.images || []).filter(Boolean).slice(0, 10),
+    imageLabels: (propertyData.imageLabels || [])
+      .map((lbl) => truncateText(lbl, 60))
+      .slice(0, 10),
+    videoUrls: (propertyData.videoUrls || [])
+      .map((u) => truncateText(u, 500))
+      .filter(Boolean)
+      .slice(0, 6),
+    brochureUrl: truncateText(propertyData.brochureUrl || '', 500),
+    floorPlanUrl: truncateText(propertyData.floorPlanUrl || '', 500),
     lat: Number.isFinite(Number(propertyData.lat)) ? Number(propertyData.lat) : 22.7533,
     lng: Number.isFinite(Number(propertyData.lng)) ? Number(propertyData.lng) : 75.8937,
     coordinatesVerified: Boolean(propertyData.coordinatesVerified),
     sourceName: truncateText(propertyData.sourceName || 'AURELIA Advisory Desk', 140),
     sourceUrl: truncateText(propertyData.sourceUrl || '', 500),
+    verificationEvidence: truncateText(propertyData.verificationEvidence || '', 1000),
     lastCheckedDate: truncateText(
       propertyData.lastCheckedDate || new Date().toISOString().slice(0, 10),
       40
     ),
-    verificationStatus: propertyData.verificationStatus || 'Pending',
-    agentId: truncateText(propertyData.agentId || 'broker_square_yards_indore', 128),
+    verificationStatus: normalizeVerificationStatus(propertyData.verificationStatus),
+    agentId: truncateText(propertyData.agentId || 'broker_aurelia_indore', 128),
+    ...(cleanVilla ? { villaSpecs: cleanVilla } : {}),
+    ...(cleanOffice ? { officeSpecs: cleanOffice } : {}),
+    ...(cleanWarehouse ? { warehouseSpecs: cleanWarehouse } : {}),
+    ...(cleanApartment ? { apartmentSpecs: cleanApartment } : {}),
   };
 }
 
@@ -341,6 +535,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [currentStaffMember, setCurrentStaffMember] = useState<StaffMember | null>(null);
   const [firestoreProperties, setFirestoreProperties] = useState<Property[]>([]);
   const [firestoreAgents, setFirestoreAgents] = useState<AgentProfile[]>([]);
   const [directoryEntities, setDirectoryEntities] = useState<DirectoryEntity[]>([]);
@@ -358,6 +553,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [userOfficeVisits, setUserOfficeVisits] = useState<OfficeVisitor[]>([]);
   const [publicRequirements, setPublicRequirements] = useState<PublicRequirement[]>([]);
   const [officeDeskFeed, setOfficeDeskFeed] = useState<OfficeDeskEntry[]>([]);
+
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allEnquiries, setAllEnquiries] = useState<Enquiry[]>([]);
   const [allSubmissions, setAllSubmissions] = useState<SellerSubmission[]>([]);
@@ -366,8 +562,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [allOfficeVisitors, setAllOfficeVisitors] = useState<OfficeVisitor[]>([]);
   const [verificationRecords, setVerificationRecords] = useState<VerificationRecord[]>([]);
 
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
+  const [myPendingInvites, setMyPendingInvites] = useState<StaffInvite[]>([]);
+  const [crmLeads, setCrmLeads] = useState<CrmLead[]>([]);
+  const [financialTransactions, setFinancialTransactions] = useState<FinancialTransaction[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+
+  const [sessionExpiringSoon, setSessionExpiringSoon] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -390,8 +595,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
   );
 
-  const isAdmin = isBootstrappedAdmin || userProfile?.role === 'admin';
+  const currentStaffRole: StaffRole | null = useMemo(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return null;
+    if (isBootstrappedAdmin) return 'Super Admin';
+    if (currentStaffMember && currentStaffMember.active) return currentStaffMember.staffRole;
+    return null;
+  }, [firebaseUser, isBootstrappedAdmin, currentStaffMember]);
+
+  const isSuperAdmin = currentStaffRole === 'Super Admin';
+  const isAdmin = Boolean(currentStaffRole);
   const isAgent = isAdmin || userProfile?.role === 'agent';
+
+  const canManageProperties =
+    currentStaffRole === 'Super Admin' || currentStaffRole === 'Property Manager';
+  const canSalesOrProperty =
+    currentStaffRole === 'Super Admin' ||
+    currentStaffRole === 'Sales Executive' ||
+    currentStaffRole === 'Property Manager';
+  const canManageFinance =
+    currentStaffRole === 'Super Admin' || currentStaffRole === 'Accountant';
+  const canManageContent =
+    currentStaffRole === 'Super Admin' || currentStaffRole === 'Content Manager';
+  const canManageCities =
+    currentStaffRole === 'Super Admin' ||
+    currentStaffRole === 'Property Manager' ||
+    currentStaffRole === 'Content Manager';
+
+  const canAccessTab = useCallback(
+    (tab: AdminTabKey) => {
+      if (!currentStaffRole) return false;
+      return ROLE_TAB_ACCESS[currentStaffRole]?.includes(tab) ?? false;
+    },
+    [currentStaffRole]
+  );
+
+  // 30-minute inactivity auto-logout for active staff accounts
+  useEffect(() => {
+    if (!currentStaffRole || !firebaseUser) {
+      setSessionExpiringSoon(false);
+      return;
+    }
+
+    lastActivityRef.current = Date.now();
+    const resetTimer = () => {
+      lastActivityRef.current = Date.now();
+      setSessionExpiringSoon(false);
+    };
+
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
+    events.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }));
+
+    const interval = window.setInterval(() => {
+      const idleMs = Date.now() - lastActivityRef.current;
+      if (idleMs >= STAFF_IDLE_LIMIT_MS) {
+        void signOut(auth);
+        setSessionExpiringSoon(false);
+        showToast('Admin session timed out after 30 minutes of inactivity.');
+      } else if (idleMs >= STAFF_IDLE_LIMIT_MS - STAFF_WARN_BEFORE_MS) {
+        setSessionExpiringSoon(true);
+      }
+    }, 15000);
+
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, resetTimer));
+      window.clearInterval(interval);
+    };
+  }, [currentStaffRole, firebaseUser, showToast]);
 
   // Public real-time listeners: properties, agents, directoryEntities, siteContent
   useEffect(() => {
@@ -452,9 +721,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       doc(db, 'siteContent', 'settings'),
       (snap) => {
         if (snap.exists()) {
+          const data = snap.data() as Partial<SiteContent>;
+          const legacyPhones = new Set(['+91 731 402 8800', '+919826000000', '+919820000000', '']);
+          const normalizedPhone =
+            data.contactPhone && !legacyPhones.has(data.contactPhone.trim())
+              ? data.contactPhone
+              : DEFAULT_SITE_CONTENT.contactPhone;
+          const normalizedWhatsapp =
+            data.whatsappNumber && !legacyPhones.has(data.whatsappNumber.trim())
+              ? data.whatsappNumber
+              : DEFAULT_SITE_CONTENT.whatsappNumber;
+
           setSiteContent({
             ...DEFAULT_SITE_CONTENT,
-            ...(snap.data() as SiteContent),
+            ...data,
+            contactPhone: normalizedPhone,
+            whatsappNumber: normalizedWhatsapp,
+            tagline: data.tagline?.trim() || DEFAULT_SITE_CONTENT.tagline,
+            promotionalOffers: Array.isArray(data.promotionalOffers) ? data.promotionalOffers : [],
+            testimonials: Array.isArray(data.testimonials) ? data.testimonials : [],
+            faqs: Array.isArray(data.faqs) && data.faqs.length > 0 ? data.faqs : DEFAULT_SITE_CONTENT.faqs,
           });
         }
       },
@@ -504,15 +790,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [...firestoreProperties, ...fallbackSamples];
   }, [firestoreProperties]);
 
+  // Publicly visible catalog (excludes Draft & Archived properties everywhere on public pages)
+  const publicProperties = useMemo(
+    () => properties.filter((p) => !isPubliclyHiddenStatus(p)),
+    [properties]
+  );
+
+  // Live CityMarket list merging static base cities with admin-managed directoryEntities ('city' & 'locality')
+  const cities = useMemo(() => {
+    const bySlug = new Map<string, CityMarket>();
+    for (const base of CITY_MARKETS) {
+      bySlug.set(base.slug, {
+        ...base,
+        localities: [...base.localities],
+        commercialHubs: [...base.commercialHubs],
+        residentialLandmarks: [...base.residentialLandmarks],
+      });
+    }
+
+    for (const entity of directoryEntities) {
+      const slug = entity.citySlug || slugifyCity(entity.city || entity.name);
+      if (!slug) continue;
+      if (entity.entityType === 'city') {
+        const existing = bySlug.get(slug);
+        if (!existing) {
+          bySlug.set(slug, {
+            slug,
+            name: entity.city || entity.name,
+            state: entity.locality || 'India',
+            region: entity.category || 'Pan-India Market',
+            tagline: entity.address || `${entity.city || entity.name} Advisory Corridor`,
+            overview:
+              entity.summary ||
+              `Curated residential, commercial, and investment property market in ${entity.city || entity.name}.`,
+            localities: [],
+            commercialHubs: [],
+            residentialLandmarks: [],
+            heroBanner: EDITORIAL_BRAND_IMAGES.commercialTower,
+            lat: 22.7533,
+            lng: 75.8937,
+          });
+        } else if (entity.summary) {
+          existing.overview = entity.summary;
+        }
+      } else if (entity.entityType === 'locality') {
+        const target = bySlug.get(slug);
+        if (target && entity.name && !target.localities.includes(entity.name)) {
+          target.localities.push(entity.name);
+        }
+      } else if (entity.entityType === 'building' || entity.entityType === 'project') {
+        const target = bySlug.get(slug);
+        if (target) {
+          if (entity.locality && !target.localities.includes(entity.locality)) {
+            target.localities.push(entity.locality);
+          }
+          if (
+            entity.category.toLowerCase().includes('office') ||
+            entity.category.toLowerCase().includes('commercial')
+          ) {
+            if (!target.commercialHubs.includes(entity.name)) {
+              target.commercialHubs.push(entity.name);
+            }
+          } else if (!target.residentialLandmarks.includes(entity.name)) {
+            target.residentialLandmarks.push(entity.name);
+          }
+        }
+      }
+    }
+
+    const list = Array.from(bySlug.values());
+    list.sort((a, b) => {
+      if (a.slug === 'indore') return -1;
+      if (b.slug === 'indore') return 1;
+      return 0;
+    });
+    return list;
+  }, [directoryEntities]);
+
   const agents = useMemo(() => {
     const liveIds = new Set(firestoreAgents.map((a) => a.id));
     const fallbackSamples = SAMPLE_AGENTS.filter((s) => !liveIds.has(s.id));
     return [...firestoreAgents, ...fallbackSamples];
   }, [firestoreAgents]);
 
-  // Auth state & user profile bootstrap
+  // Auth state, user profile & own staff membership listener
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
+    let unsubSelfStaff: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
@@ -520,9 +884,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unsubProfile();
         unsubProfile = null;
       }
+      if (unsubSelfStaff) {
+        unsubSelfStaff();
+        unsubSelfStaff = null;
+      }
 
       if (!user) {
         setUserProfile(null);
+        setCurrentStaffMember(null);
         setUserEnquiries([]);
         setUserSubmissions([]);
         setUserSiteVisits([]);
@@ -535,6 +904,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAllRequirements([]);
         setAllOfficeVisitors([]);
         setVerificationRecords([]);
+        setStaffMembers([]);
+        setStaffInvites([]);
+        setMyPendingInvites([]);
+        setCrmLeads([]);
+        setFinancialTransactions([]);
+        setAuditLogs([]);
         setAuthReady(true);
         return;
       }
@@ -565,6 +940,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`, false);
       }
+
+      unsubSelfStaff = onSnapshot(
+        doc(db, 'staffMembers', user.uid),
+        (staffSnap) => {
+          if (staffSnap.exists()) {
+            setCurrentStaffMember({ ...(staffSnap.data() as StaffMember), uid: staffSnap.id });
+          } else {
+            setCurrentStaffMember(null);
+          }
+        },
+        () => {
+          setCurrentStaffMember(null);
+        }
+      );
 
       unsubProfile = onSnapshot(
         userRef,
@@ -597,10 +986,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubAuth();
       if (unsubProfile) unsubProfile();
+      if (unsubSelfStaff) unsubSelfStaff();
     };
   }, []);
 
-  // Authenticated user's enquiries, seller submissions, and site visits
+  // Authenticated user's own enquiries, seller submissions, site visits & matching staff invites
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
@@ -644,16 +1034,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (err) => handleFirestoreError(err, OperationType.LIST, 'officeVisitors', false)
     );
 
+    let unsubMyInvites: (() => void) | null = null;
+    if (firebaseUser.emailVerified && firebaseUser.email) {
+      unsubMyInvites = onSnapshot(
+        query(collection(db, 'staffInvites'), where('email', '==', firebaseUser.email)),
+        (snap) => {
+          setMyPendingInvites(snap.docs.map((d) => ({ ...(d.data() as StaffInvite), id: d.id })));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'staffInvites', false)
+      );
+    }
+
     return () => {
       unsubMyEnquiries();
       unsubMySubs();
       unsubMyVisits();
       unsubMyReqs();
       unsubMyOfficeVisits();
+      if (unsubMyInvites) unsubMyInvites();
     };
   }, [authReady, firebaseUser]);
 
-  // Admin & Agent scoped collections
+  // Role-gated Staff, Admin, CRM, Finance & Audit subscriptions
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
@@ -662,12 +1064,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isAdmin) {
       unsubs.push(
         onSnapshot(
+          collection(db, 'staffMembers'),
+          (snap) => {
+            setStaffMembers(snap.docs.map((d) => ({ ...(d.data() as StaffMember), uid: d.id })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'staffMembers', false)
+        )
+      );
+    } else {
+      setStaffMembers([]);
+    }
+
+    if (isSuperAdmin) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'staffInvites'), orderBy('createdAt', 'desc')),
+          (snap) => {
+            setStaffInvites(snap.docs.map((d) => ({ ...(d.data() as StaffInvite), id: d.id })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'staffInvites', false)
+        ),
+        onSnapshot(
+          query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(250)),
+          (snap) => {
+            setAuditLogs(snap.docs.map((d) => ({ ...(d.data() as AuditLogEntry), id: d.id })));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs', false)
+        )
+      );
+    } else {
+      setStaffInvites([]);
+      setAuditLogs([]);
+    }
+
+    if (currentStaffRole === 'Super Admin' || currentStaffRole === 'Sales Executive') {
+      unsubs.push(
+        onSnapshot(
           collection(db, 'users'),
           (snap) => {
             setAllUsers(snap.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id })));
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'users', false)
-        ),
+        )
+      );
+    } else {
+      setAllUsers([]);
+    }
+
+    if (canSalesOrProperty) {
+      unsubs.push(
         onSnapshot(
           collection(db, 'enquiries'),
           (snap) => {
@@ -708,13 +1153,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (err) => handleFirestoreError(err, OperationType.LIST, 'officeVisitors', false)
         ),
         onSnapshot(
-          query(collection(db, 'verificationRecords'), orderBy('createdAt', 'desc')),
+          query(collection(db, 'crmLeads'), orderBy('createdAt', 'desc')),
           (snap) => {
-            setVerificationRecords(
-              snap.docs.map((d) => ({ ...(d.data() as VerificationRecord), id: d.id }))
-            );
+            setCrmLeads(snap.docs.map((d) => ({ ...(d.data() as CrmLead), id: d.id })));
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'verificationRecords', false)
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crmLeads', false)
         )
       );
     } else if (isAgent) {
@@ -750,7 +1193,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'officeVisitors', false)
-        ),
+        )
+      );
+      setAllSubmissions([]);
+      setCrmLeads([]);
+    } else {
+      setAllEnquiries([]);
+      setAllSubmissions([]);
+      setAllSiteVisits([]);
+      setAllRequirements([]);
+      setAllOfficeVisitors([]);
+      setCrmLeads([]);
+    }
+
+    if (canManageProperties || isAgent) {
+      unsubs.push(
         onSnapshot(
           query(collection(db, 'verificationRecords'), orderBy('createdAt', 'desc')),
           (snap) => {
@@ -761,12 +1218,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (err) => handleFirestoreError(err, OperationType.LIST, 'verificationRecords', false)
         )
       );
+    } else {
+      setVerificationRecords([]);
+    }
+
+    if (canManageFinance) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'financialTransactions'), orderBy('createdAt', 'desc')),
+          (snap) => {
+            setFinancialTransactions(
+              snap.docs.map((d) => ({ ...(d.data() as FinancialTransaction), id: d.id }))
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'financialTransactions', false)
+        )
+      );
+    } else {
+      setFinancialTransactions([]);
     }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser, isAdmin, isAgent]);
+  }, [
+    authReady,
+    firebaseUser,
+    isAdmin,
+    isSuperAdmin,
+    isAgent,
+    currentStaffRole,
+    canSalesOrProperty,
+    canManageProperties,
+    canManageFinance,
+  ]);
 
   const favorites = useMemo(() => {
     return userProfile ? userProfile.favorites || [] : guestFavorites;
@@ -775,6 +1260,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const recentlyViewed = useMemo(() => {
     return userProfile ? userProfile.recentlyViewed || [] : guestRecent;
   }, [userProfile, guestRecent]);
+
+  const logAuditEvent = useCallback(
+    async (action: string, targetType: string, targetId: string, summary: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified || !currentStaffRole) return;
+      const id = generateSafeId('aud');
+      try {
+        await setDoc(doc(db, 'auditLogs', id), {
+          id,
+          actorUid: firebaseUser.uid,
+          actorEmail: truncateText(firebaseUser.email || 'staff@aureliaestates.in', 160),
+          actorName: truncateText(
+            currentStaffMember?.name || userProfile?.name || firebaseUser.displayName || 'Staff',
+            120
+          ),
+          actorRole: currentStaffRole,
+          action: truncateText(action, 80),
+          targetType: truncateText(targetType, 60),
+          targetId: truncateText(targetId, 128),
+          summary: truncateText(summary, 400),
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `auditLogs/${id}`, false);
+      }
+    },
+    [firebaseUser, currentStaffRole, currentStaffMember, userProfile]
+  );
 
   const toggleCompare = useCallback(
     (propertyId: string) => {
@@ -1004,7 +1516,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         visitorPhone: truncateText(payload.visitorPhone, 40),
         visitDate: truncateText(payload.visitDate, 40),
         visitTimeSlot: truncateText(payload.visitTimeSlot, 60),
+        meetingLocation: '',
         notes: truncateText(payload.notes || '', 1000),
+        customerFeedback: '',
+        confirmationSentAt: '',
+        confirmationChannel: '',
         status: 'Requested' as SiteVisitStatus,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1021,27 +1537,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [firebaseUser, showToast]
   );
 
+  const updateSiteVisitDetails = useCallback(
+    async (
+      visitId: string,
+      updates: {
+        status?: SiteVisitStatus;
+        visitDate?: string;
+        visitTimeSlot?: string;
+        agentUid?: string;
+        agentName?: string;
+        meetingLocation?: string;
+        notes?: string;
+        customerFeedback?: string;
+        confirmationSentAt?: string;
+        confirmationChannel?: string;
+      }
+    ) => {
+      try {
+        const patch: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (updates.status) patch.status = updates.status;
+        if (updates.visitDate) patch.visitDate = truncateText(updates.visitDate, 40);
+        if (updates.visitTimeSlot) patch.visitTimeSlot = truncateText(updates.visitTimeSlot, 60);
+        if (typeof updates.agentUid === 'string') patch.agentUid = truncateText(updates.agentUid, 128);
+        if (typeof updates.agentName === 'string') patch.agentName = truncateText(updates.agentName, 120);
+        if (typeof updates.meetingLocation === 'string') {
+          patch.meetingLocation = truncateText(updates.meetingLocation, 240);
+        }
+        if (typeof updates.notes === 'string') patch.notes = truncateText(updates.notes, 1000);
+        if (typeof updates.customerFeedback === 'string') {
+          patch.customerFeedback = truncateText(updates.customerFeedback, 1000);
+        }
+        if (typeof updates.confirmationSentAt === 'string') {
+          patch.confirmationSentAt = truncateText(updates.confirmationSentAt, 60);
+        }
+        if (typeof updates.confirmationChannel === 'string') {
+          patch.confirmationChannel = truncateText(updates.confirmationChannel, 40);
+        }
+        await updateDoc(doc(db, 'siteVisits', visitId), patch);
+        void logAuditEvent(
+          'UPDATE_SITE_VISIT',
+          'siteVisits',
+          visitId,
+          `Updated site visit (${updates.status || 'details updated'})`
+        );
+        showToast(updates.status ? `Site visit marked as ${updates.status}.` : 'Site visit details updated.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `siteVisits/${visitId}`);
+      }
+    },
+    [logAuditEvent, showToast]
+  );
+
   const updateSiteVisitStatus = useCallback(
     async (
       visitId: string,
       status: SiteVisitStatus,
       updates?: { visitDate?: string; visitTimeSlot?: string; notes?: string }
     ) => {
-      try {
-        const patch: Record<string, unknown> = {
-          status,
-          updatedAt: serverTimestamp(),
-        };
-        if (updates?.visitDate) patch.visitDate = truncateText(updates.visitDate, 40);
-        if (updates?.visitTimeSlot) patch.visitTimeSlot = truncateText(updates.visitTimeSlot, 60);
-        if (typeof updates?.notes === 'string') patch.notes = truncateText(updates.notes, 1000);
-        await updateDoc(doc(db, 'siteVisits', visitId), patch);
-        showToast(`Site visit marked as ${status}.`);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `siteVisits/${visitId}`);
-      }
+      await updateSiteVisitDetails(visitId, {
+        status,
+        visitDate: updates?.visitDate,
+        visitTimeSlot: updates?.visitTimeSlot,
+        notes: updates?.notes,
+      });
     },
-    [showToast]
+    [updateSiteVisitDetails]
   );
 
   const submitClientRequirement = useCallback(
@@ -1172,16 +1734,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (updates.status) patch.status = updates.status;
         if (typeof updates.notes === 'string') patch.notes = truncateText(updates.notes, 2000);
         if (typeof updates.publishToBoard === 'boolean') patch.publishToBoard = updates.publishToBoard;
-        if (isAdmin && typeof updates.assignedAgentUid === 'string') {
+        if (canSalesOrProperty && typeof updates.assignedAgentUid === 'string') {
           patch.assignedAgentUid = truncateText(updates.assignedAgentUid, 128);
         }
-        if (isAdmin && typeof updates.assignedAgentName === 'string') {
+        if (canSalesOrProperty && typeof updates.assignedAgentName === 'string') {
           patch.assignedAgentName = truncateText(updates.assignedAgentName, 120);
         }
 
         await updateDoc(doc(db, 'clientRequirements', reqId), patch);
 
-        // Keep sanitized public projection synchronized if it exists
         const pubRef = doc(db, 'publicRequirements', reqId);
         const pubSnap = await getDoc(pubRef);
         if (pubSnap.exists()) {
@@ -1199,7 +1760,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(err, OperationType.UPDATE, `clientRequirements/${reqId}`);
       }
     },
-    [isAdmin, showToast]
+    [canSalesOrProperty, showToast]
   );
 
   const deleteClientRequirement = useCallback(
@@ -1241,7 +1802,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const id = generateSafeId('vis');
       const referenceCode = generateReferenceCode('VIS');
-      const canCheckInDirectly = isAdmin || isAgent;
+      const canCheckInDirectly = canSalesOrProperty || isAgent;
       const status: OfficeVisitorStatus =
         canCheckInDirectly && payload.status ? payload.status : 'Scheduled';
       const nowTime = new Date().toLocaleTimeString('en-IN', {
@@ -1320,7 +1881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw err;
       }
     },
-    [firebaseUser, isAdmin, isAgent, userProfile, showToast]
+    [firebaseUser, canSalesOrProperty, isAdmin, isAgent, userProfile, showToast]
   );
 
   const updateOfficeVisitorStatus = useCallback(
@@ -1428,16 +1989,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const saveProperty = useCallback(
     async (propertyData: PropertySaveInput, existingId?: string) => {
       if (!firebaseUser || !firebaseUser.emailVerified) {
-        throw new Error('Verified Agent or Admin authentication is required.');
+        throw new Error('Verified Property Manager or Admin authentication is required.');
       }
+      if (!canManageProperties && !isAgent) {
+        throw new Error('Your staff role does not have permission to create or modify property listings.');
+      }
+
       const id = existingId || generateSafeId('prop');
       const ref = doc(db, 'properties', id);
-      const sanitized = sanitizePropertyPayload(propertyData, id, isAdmin);
+      const sanitized = sanitizePropertyPayload(propertyData, id, canManageProperties);
+
+      if (isVerifiedBadgeEligible(sanitized.verificationStatus) && !hasVerificationEvidence(sanitized)) {
+        throw new Error(
+          'Evidence Required: Provide Source Name + Verification Evidence / Source URL / Ownership Documents before publishing or marking Verified.'
+        );
+      }
 
       try {
         const existingSnap = existingId ? await getDoc(ref) : null;
         if (existingSnap && existingSnap.exists()) {
-          if (isAdmin) {
+          if (canManageProperties) {
             await updateDoc(ref, {
               ...sanitized,
               updatedAt: serverTimestamp(),
@@ -1457,6 +2028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               updatedAt: serverTimestamp(),
             });
           }
+          void logAuditEvent('UPDATE_PROPERTY', 'properties', id, `Updated listing "${sanitized.title}" (${sanitized.verificationStatus})`);
           showToast('Property listing updated.');
         } else {
           await setDoc(ref, {
@@ -1465,7 +2037,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          showToast('Property listing published.');
+          void logAuditEvent('CREATE_PROPERTY', 'properties', id, `Created listing "${sanitized.title}" (${sanitized.verificationStatus})`);
+          showToast(
+            sanitized.verificationStatus === 'Draft'
+              ? 'Property saved as Draft.'
+              : 'Property listing saved.'
+          );
         }
         return id;
       } catch (err) {
@@ -1473,13 +2050,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw err;
       }
     },
-    [firebaseUser, isAdmin, showToast]
+    [firebaseUser, canManageProperties, isAgent, logAuditEvent, showToast]
   );
 
   const bulkImportProperties = useCallback(
     async (items: PropertySaveInput[]) => {
-      if (!firebaseUser || !isAdmin) {
-        throw new Error('Admin privileges required for bulk property import.');
+      if (!firebaseUser || !canManageProperties) {
+        throw new Error('Super Admin or Property Manager privileges required for bulk import.');
       }
       if (items.length === 0) return 0;
       const batch = writeBatch(db);
@@ -1487,7 +2064,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       for (const item of items.slice(0, 100)) {
         const id = generateSafeId('imp');
-        const sanitized = sanitizePropertyPayload(item, id, true);
+        // Safety gate: bulk imports start as Draft or Verification Pending until reviewed
+        const safeStatus =
+          item.verificationStatus === 'Draft' ? 'Draft' : 'Verification Pending';
+        const sanitized = sanitizePropertyPayload(
+          {
+            ...item,
+            verificationStatus: safeStatus,
+            availability: safeStatus === 'Draft' ? 'Draft' : 'Verification Pending',
+          },
+          id,
+          true
+        );
         batch.set(doc(db, 'properties', id), {
           ...sanitized,
           ownerUid: firebaseUser.uid,
@@ -1499,14 +2087,139 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         await batch.commit();
-        showToast(`Imported ${imported} property record${imported === 1 ? '' : 's'} to Firestore.`);
+        void logAuditEvent(
+          'BULK_IMPORT_PROPERTIES',
+          'properties',
+          'batch',
+          `Bulk imported ${imported} listings as Verification Pending / Draft`
+        );
+        showToast(`Imported ${imported} property record${imported === 1 ? '' : 's'} (pending verification).`);
         return imported;
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'properties');
         throw err;
       }
     },
-    [firebaseUser, isAdmin, showToast]
+    [firebaseUser, canManageProperties, logAuditEvent, showToast]
+  );
+
+  const bulkUpdateProperties = useCallback(
+    async (ids: string[], updates: BulkPropertyUpdateInput) => {
+      if (!firebaseUser || !canManageProperties) {
+        throw new Error('Super Admin or Property Manager privileges required for bulk updates.');
+      }
+      if (ids.length === 0) return 0;
+
+      const targets = properties.filter((p) => ids.includes(p.id));
+      let updatedCount = 0;
+      let skippedEvidence = 0;
+      const batch = writeBatch(db);
+
+      for (const prop of targets.slice(0, 100)) {
+        const targetStatus = updates.verificationStatus
+          ? normalizeVerificationStatus(updates.verificationStatus)
+          : prop.verificationStatus;
+
+        if (isVerifiedBadgeEligible(targetStatus) && !hasVerificationEvidence(prop)) {
+          skippedEvidence += 1;
+          continue;
+        }
+
+        const nextAvailability = updates.availability
+          ? updates.availability
+          : targetStatus === 'Archived'
+            ? 'Archived'
+            : targetStatus === 'Draft'
+              ? 'Draft'
+              : targetStatus === 'Sold'
+                ? 'Sold'
+                : targetStatus === 'Rented'
+                  ? 'Rented'
+                  : targetStatus === 'Unavailable' || targetStatus === 'Currently Unavailable'
+                    ? 'Unavailable'
+                    : targetStatus === 'Reserved'
+                      ? 'Reserved'
+                      : isVerifiedBadgeEligible(targetStatus)
+                        ? 'Available'
+                        : prop.availability;
+
+        let nextSalePrice = prop.priceInr;
+        let nextRentPrice = prop.monthlyRentInr || prop.priceInr;
+        if (typeof updates.priceAdjustmentPct === 'number' && Number.isFinite(updates.priceAdjustmentPct) && updates.priceAdjustmentPct !== 0) {
+          const factor = 1 + updates.priceAdjustmentPct / 100;
+          if (prop.listingType === 'rent') {
+            nextRentPrice = Math.max(0, Math.round(nextRentPrice * factor));
+          } else {
+            nextSalePrice = Math.max(0, Math.round(nextSalePrice * factor));
+          }
+        }
+        if (typeof updates.priceAdjustmentFlat === 'number' && Number.isFinite(updates.priceAdjustmentFlat) && updates.priceAdjustmentFlat !== 0) {
+          if (prop.listingType === 'rent') {
+            nextRentPrice = Math.max(0, Math.round(nextRentPrice + updates.priceAdjustmentFlat));
+          } else {
+            nextSalePrice = Math.max(0, Math.round(nextSalePrice + updates.priceAdjustmentFlat));
+          }
+        }
+
+        const propRef = doc(db, 'properties', prop.id);
+        if (prop.isLocalOnly) {
+          const { isLocalOnly: _omit, createdAt: _c, updatedAt: _u, ownerUid: _o, ...rest } = prop;
+          const sanitized = sanitizePropertyPayload(
+            {
+              ...rest,
+              verificationStatus: targetStatus,
+              availability: nextAvailability,
+              priceInr: prop.listingType === 'buy' ? nextSalePrice : 0,
+              monthlyRentInr: prop.listingType === 'rent' ? nextRentPrice : 0,
+              featured: typeof updates.featured === 'boolean' ? updates.featured : prop.featured,
+            },
+            prop.id,
+            true
+          );
+          batch.set(propRef, {
+            ...sanitized,
+            ownerUid: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const patch: Record<string, unknown> = {
+            verificationStatus: targetStatus,
+            availability: nextAvailability,
+            updatedAt: serverTimestamp(),
+          };
+          if (prop.listingType === 'buy') patch.priceInr = nextSalePrice;
+          if (prop.listingType === 'rent') patch.monthlyRentInr = nextRentPrice;
+          if (typeof updates.featured === 'boolean') patch.featured = updates.featured;
+          batch.update(propRef, patch);
+        }
+        updatedCount += 1;
+      }
+
+      if (updatedCount === 0 && skippedEvidence > 0) {
+        throw new Error(
+          `${skippedEvidence} selected listing(s) lack verification evidence (source & evidence notes). Add verification evidence first.`
+        );
+      }
+
+      try {
+        await batch.commit();
+        void logAuditEvent(
+          'BULK_UPDATE_PROPERTIES',
+          'properties',
+          'batch',
+          `Bulk updated ${updatedCount} properties${skippedEvidence ? ` (${skippedEvidence} skipped lacking evidence)` : ''}`
+        );
+        showToast(
+          `Updated ${updatedCount} listing${updatedCount === 1 ? '' : 's'}${skippedEvidence ? ` · ${skippedEvidence} skipped (missing evidence)` : ''}.`
+        );
+        return updatedCount;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'properties');
+        throw err;
+      }
+    },
+    [firebaseUser, canManageProperties, properties, logAuditEvent, showToast]
   );
 
   const updatePropertyVerificationStatus = useCallback(
@@ -1517,31 +2230,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sourceName?: string,
       sourceUrl?: string
     ) => {
-      if (!firebaseUser || !isAdmin) {
-        throw new Error('Admin privileges required to update verification status.');
+      if (!firebaseUser || !canManageProperties) {
+        throw new Error('Property Manager or Super Admin privileges required to update verification status.');
       }
       const today = new Date().toISOString().slice(0, 10);
       const propRef = doc(db, 'properties', property.id);
       const recordId = generateSafeId('ver');
+      const normalizedStatus = normalizeVerificationStatus(newStatus);
+      const mergedForEvidence = {
+        ...property,
+        sourceName: sourceName ?? property.sourceName,
+        sourceUrl: sourceUrl ?? property.sourceUrl,
+        verificationEvidence: notes.trim() || property.verificationEvidence,
+      };
+
+      if (isVerifiedBadgeEligible(normalizedStatus) && !hasVerificationEvidence(mergedForEvidence)) {
+        throw new Error(
+          'Verification Evidence Required: Provide Source Name and Evidence Notes, Source URL, or Ownership Documents before verifying/publishing.'
+        );
+      }
 
       try {
         const snap = await getDoc(propRef);
-        const nextAvailability =
-          newStatus === 'Verified'
-            ? property.availability === 'Verification Pending'
-              ? 'Available'
-              : property.availability
-            : newStatus === 'Expired'
-              ? 'Sold'
-              : 'Verification Pending';
+        const nextAvailability: Property['availability'] =
+          normalizedStatus === 'Draft'
+            ? 'Draft'
+            : normalizedStatus === 'Archived'
+              ? 'Archived'
+              : normalizedStatus === 'Sold'
+                ? 'Sold'
+                : normalizedStatus === 'Rented'
+                  ? 'Rented'
+                  : normalizedStatus === 'Reserved'
+                    ? 'Reserved'
+                    : normalizedStatus === 'Unavailable' || normalizedStatus === 'Currently Unavailable'
+                      ? 'Unavailable'
+                      : isVerifiedBadgeEligible(normalizedStatus)
+                        ? property.availability === 'Verification Pending' ||
+                          property.availability === 'Draft' ||
+                          property.availability === 'Archived' ||
+                          property.availability === 'Sold' ||
+                          property.availability === 'Rented' ||
+                          property.availability === 'Currently Unavailable' ||
+                          property.availability === 'Unavailable'
+                          ? 'Available'
+                          : property.availability
+                        : 'Verification Pending';
+
+        const effectiveSourceName = truncateText(
+          sourceName || property.sourceName || 'Admin Verification',
+          140
+        );
+        const effectiveSourceUrl = truncateText(sourceUrl ?? property.sourceUrl ?? '', 500);
+        const effectiveEvidence = truncateText(
+          notes.trim() || property.verificationEvidence || '',
+          1000
+        );
 
         if (snap.exists()) {
           await updateDoc(propRef, {
-            verificationStatus: newStatus,
+            verificationStatus: normalizedStatus,
             availability: nextAvailability,
             lastCheckedDate: today,
-            sourceName: truncateText(sourceName || property.sourceName || 'Admin Verification', 140),
-            sourceUrl: truncateText(sourceUrl ?? property.sourceUrl ?? '', 500),
+            sourceName: effectiveSourceName,
+            sourceUrl: effectiveSourceUrl,
+            verificationEvidence: effectiveEvidence,
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -1549,11 +2302,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const sanitized = sanitizePropertyPayload(
             {
               ...rest,
-              verificationStatus: newStatus,
+              verificationStatus: normalizedStatus,
               availability: nextAvailability,
               lastCheckedDate: today,
-              sourceName: sourceName || property.sourceName || 'Admin Verification',
-              sourceUrl: sourceUrl ?? property.sourceUrl ?? '',
+              sourceName: effectiveSourceName,
+              sourceUrl: effectiveSourceUrl,
+              verificationEvidence: effectiveEvidence,
             },
             property.id,
             true
@@ -1570,32 +2324,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: recordId,
           propertyId: property.id,
           propertyTitle: truncateText(property.title, 180),
-          previousStatus: property.verificationStatus || 'Pending',
-          newStatus,
-          sourceName: truncateText(sourceName || property.sourceName || 'Admin Verification', 140),
-          sourceUrl: truncateText(sourceUrl ?? property.sourceUrl ?? '', 500),
-          notes: truncateText(notes || `Status updated to ${newStatus}`, 1000),
+          previousStatus: property.verificationStatus || 'Verification Pending',
+          newStatus: normalizedStatus,
+          sourceName: effectiveSourceName,
+          sourceUrl: effectiveSourceUrl,
+          notes: truncateText(notes || `Status updated to ${normalizedStatus}`, 1000),
           verifiedByUid: firebaseUser.uid,
           verifiedByEmail: truncateText(firebaseUser.email || 'admin@aureliaestates.in', 160),
           createdAt: serverTimestamp(),
         });
 
-        showToast(`Listing marked as ${newStatus}.`);
+        void logAuditEvent(
+          'VERIFY_PROPERTY_STATUS',
+          'properties',
+          property.id,
+          `Marked "${property.title}" as ${normalizedStatus}`
+        );
+        showToast(`Listing marked as ${normalizedStatus}.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `properties/${property.id}`);
         throw err;
       }
     },
-    [firebaseUser, isAdmin, showToast]
+    [firebaseUser, canManageProperties, logAuditEvent, showToast]
   );
 
   const removeExpiredListings = useCallback(async () => {
-    if (!firebaseUser || !isAdmin) {
-      throw new Error('Admin privileges required.');
+    if (!firebaseUser || !canManageProperties) {
+      throw new Error('Property Manager or Super Admin privileges required.');
     }
-    const expiredDocs = firestoreProperties.filter((p) => p.verificationStatus === 'Expired');
+    const expiredDocs = firestoreProperties.filter(
+      (p) =>
+        p.verificationStatus === 'Expired' ||
+        p.verificationStatus === 'Currently Unavailable' ||
+        p.verificationStatus === 'Unavailable'
+    );
     if (expiredDocs.length === 0) {
-      showToast('No expired Firestore listings to remove.');
+      showToast('No unavailable or expired Firestore listings to remove.');
       return 0;
     }
     const batch = writeBatch(db);
@@ -1604,29 +2369,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       await batch.commit();
-      showToast(`Removed ${expiredDocs.length} expired listing${expiredDocs.length === 1 ? '' : 's'}.`);
+      void logAuditEvent(
+        'REMOVE_EXPIRED_LISTINGS',
+        'properties',
+        'batch',
+        `Removed ${expiredDocs.length} unavailable/expired listings`
+      );
+      showToast(`Removed ${expiredDocs.length} unavailable listing${expiredDocs.length === 1 ? '' : 's'}.`);
       return expiredDocs.length;
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, 'properties');
       throw err;
     }
-  }, [firebaseUser, isAdmin, firestoreProperties, showToast]);
+  }, [firebaseUser, canManageProperties, firestoreProperties, logAuditEvent, showToast]);
 
   const deleteProperty = useCallback(
     async (propertyId: string) => {
       try {
         await deleteDoc(doc(db, 'properties', propertyId));
+        void logAuditEvent('DELETE_PROPERTY', 'properties', propertyId, `Deleted listing ${propertyId}`);
         showToast('Property listing deleted.');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `properties/${propertyId}`);
       }
     },
-    [showToast]
+    [logAuditEvent, showToast]
   );
 
   const saveDirectoryEntity = useCallback(
     async (entity: Omit<DirectoryEntity, 'id' | 'createdAt' | 'updatedAt'>, existingId?: string) => {
-      if (!firebaseUser || !isAdmin) {
+      if (!firebaseUser || !canManageCities) {
         throw new Error('Admin privileges required.');
       }
       const id = existingId || generateSafeId(entity.entityType);
@@ -1650,36 +2422,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const snap = existingId ? await getDoc(ref) : null;
         if (snap && snap.exists()) {
           await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-          showToast('Directory entry updated.');
+          void logAuditEvent('UPDATE_DIRECTORY_ENTITY', 'directoryEntities', id, `Updated ${entity.entityType}: ${entity.name}`);
+          showToast('City & locality entry updated.');
         } else {
           await setDoc(ref, {
             ...payload,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          showToast('Directory entry added.');
+          void logAuditEvent('CREATE_DIRECTORY_ENTITY', 'directoryEntities', id, `Added ${entity.entityType}: ${entity.name}`);
+          showToast('City & locality entry added.');
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `directoryEntities/${id}`);
       }
     },
-    [firebaseUser, isAdmin, showToast]
+    [firebaseUser, canManageCities, logAuditEvent, showToast]
   );
 
   const deleteDirectoryEntity = useCallback(
     async (entityId: string) => {
       try {
         await deleteDoc(doc(db, 'directoryEntities', entityId));
+        void logAuditEvent('DELETE_DIRECTORY_ENTITY', 'directoryEntities', entityId, `Deleted directory entry ${entityId}`);
         showToast('Directory entry removed.');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `directoryEntities/${entityId}`);
       }
     },
-    [showToast]
+    [logAuditEvent, showToast]
   );
 
   const updateSiteContent = useCallback(
     async (content: Omit<SiteContent, 'updatedAt'>) => {
+      if (!firebaseUser || !canManageContent) {
+        throw new Error('Content Manager or Super Admin privileges required.');
+      }
       const payload = {
         heroHeading: truncateText(content.heroHeading, 200),
         heroSubheading: truncateText(content.heroSubheading, 400),
@@ -1691,16 +2469,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         officeLat: Number(content.officeLat) || 22.7533,
         officeLng: Number(content.officeLng) || 75.8937,
         categories: content.categories.map((c) => truncateText(c, 80)).filter(Boolean).slice(0, 40),
+        companyLogoUrl: truncateText(content.companyLogoUrl || '', 300000),
+        bannerImageUrl: truncateText(content.bannerImageUrl || '', 300000),
+        bannerCtaLabel: truncateText(content.bannerCtaLabel || '', 80),
+        bannerCtaLink: truncateText(content.bannerCtaLink || '/properties', 160),
+        aboutHeading: truncateText(content.aboutHeading || '', 200),
+        aboutBody: truncateText(content.aboutBody || '', 3000),
+        directorName: truncateText(content.directorName || 'Arun Khandelwal', 120),
+        directorDesignation: truncateText(content.directorDesignation || 'Owner & Director', 120),
+        directorBio: truncateText(content.directorBio || '', 1500),
+        announcementText: truncateText(content.announcementText || '', 300),
+        announcementActive: Boolean(content.announcementActive),
+        promotionalOffers: (content.promotionalOffers || []).slice(0, 15).map((offer) => ({
+          id: truncateText(offer.id || generateSafeId('off'), 64),
+          title: truncateText(offer.title || '', 120),
+          subtitle: truncateText(offer.subtitle || '', 280),
+          badgeText: truncateText(offer.badgeText || '', 60),
+          city: truncateText(offer.city || '', 80),
+          ctaLabel: truncateText(offer.ctaLabel || '', 60),
+          validUntil: truncateText(offer.validUntil || '', 40),
+          active: Boolean(offer.active),
+        })),
+        testimonials: (content.testimonials || []).slice(0, 20).map((t) => ({
+          id: truncateText(t.id || generateSafeId('testi'), 64),
+          clientName: truncateText(t.clientName || '', 120),
+          city: truncateText(t.city || '', 80),
+          clientRole: truncateText(t.clientRole || '', 120),
+          quote: truncateText(t.quote || '', 600),
+          active: t.active !== false,
+        })),
+        faqs: (content.faqs || []).slice(0, 30).map((f) => ({
+          id: truncateText(f.id || generateSafeId('faq'), 64),
+          question: truncateText(f.question || '', 240),
+          answer: truncateText(f.answer || '', 1000),
+        })),
+        privacyPolicy: truncateText(content.privacyPolicy || '', 8000),
+        termsAndConditions: truncateText(content.termsAndConditions || '', 8000),
         updatedAt: serverTimestamp(),
       };
       try {
         await setDoc(doc(db, 'siteContent', 'settings'), payload);
-        showToast('Website content & categories updated.');
+        void logAuditEvent('UPDATE_SITE_CONTENT', 'siteContent', 'settings', 'Updated website CMS content & policies');
+        showToast('Website content, CMS sections & policies updated.');
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, 'siteContent/settings');
       }
     },
-    [showToast]
+    [firebaseUser, canManageContent, logAuditEvent, showToast]
   );
 
   const saveAgentProfile = useCallback(
@@ -1746,7 +2561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         if (snap && snap.exists()) {
-          if (isAdmin) {
+          if (canManageProperties) {
             await updateDoc(ref, {
               ...sanitized,
               updatedAt: serverTimestamp(),
@@ -1784,7 +2599,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(err, OperationType.WRITE, `agents/${id}`);
       }
     },
-    [isAdmin, showToast]
+    [canManageProperties, showToast]
   );
 
   const deleteAgentProfile = useCallback(
@@ -1806,12 +2621,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           status,
           updatedAt: serverTimestamp(),
         });
+        void logAuditEvent('UPDATE_ENQUIRY_STATUS', 'enquiries', enquiryId, `Marked enquiry ${enquiryId} as ${status}`);
         showToast(`Enquiry marked as ${status}.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `enquiries/${enquiryId}`);
       }
     },
-    [showToast]
+    [logAuditEvent, showToast]
   );
 
   const deleteEnquiry = useCallback(
@@ -1848,17 +2664,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           role,
           updatedAt: serverTimestamp(),
         });
+        void logAuditEvent('UPDATE_USER_ROLE', 'users', targetUid, `Changed user role to ${role}`);
         showToast(`User role updated to ${role}.`);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
       }
     },
-    [showToast]
+    [logAuditEvent, showToast]
   );
 
   const seedSampleCatalogToFirestore = useCallback(async () => {
-    if (!firebaseUser || !isAdmin) {
-      throw new Error('Admin privileges required to seed grounded catalog.');
+    if (!firebaseUser || !canManageProperties) {
+      throw new Error('Property Manager or Super Admin privileges required to sync catalog.');
     }
     const batch = writeBatch(db);
     let count = 0;
@@ -1913,16 +2730,487 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleFirestoreError(err, OperationType.WRITE, 'properties');
       throw err;
     }
-  }, [firebaseUser, isAdmin, showToast]);
+  }, [firebaseUser, canManageProperties, showToast]);
+
+  // Staff Invite & RBAC Management
+  const createStaffInvite = useCallback(
+    async (payload: {
+      name: string;
+      email: string;
+      phone: string;
+      designation: string;
+      staffRole: StaffRole;
+    }) => {
+      if (!firebaseUser || !isSuperAdmin) {
+        throw new Error('Only Super Admin can invite staff members.');
+      }
+      const id = generateSafeId('inv');
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const docData = {
+        id,
+        email: truncateText(payload.email.trim().toLowerCase(), 160),
+        name: truncateText(payload.name, 120),
+        phone: truncateText(payload.phone || '', 40),
+        designation: truncateText(payload.designation || payload.staffRole, 140),
+        staffRole: payload.staffRole,
+        status: 'Pending' as const,
+        invitedByUid: firebaseUser.uid,
+        invitedByEmail: truncateText(firebaseUser.email || BOOTSTRAPPED_ADMIN_EMAIL, 160),
+        acceptedUid: '',
+        expiresAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'staffInvites', id), docData);
+        void logAuditEvent(
+          'CREATE_STAFF_INVITE',
+          'staffInvites',
+          id,
+          `Invited ${docData.email} as ${docData.staffRole}`
+        );
+        showToast(`Invitation created for ${docData.email} (${docData.staffRole}).`);
+        return { ...docData, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `staffInvites/${id}`);
+        throw err;
+      }
+    },
+    [firebaseUser, isSuperAdmin, logAuditEvent, showToast]
+  );
+
+  const fetchInviteById = useCallback(async (inviteId: string) => {
+    try {
+      const snap = await getDoc(doc(db, 'staffInvites', inviteId));
+      if (!snap.exists()) return null;
+      return { ...(snap.data() as StaffInvite), id: snap.id };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const acceptStaffInvite = useCallback(
+    async (inviteId: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified || !firebaseUser.email) {
+        throw new Error('Please sign in and verify your email address before accepting a staff invite.');
+      }
+      const inviteRef = doc(db, 'staffInvites', inviteId);
+      const snap = await getDoc(inviteRef);
+      if (!snap.exists()) {
+        throw new Error('Invitation link is invalid or does not exist.');
+      }
+      const invite = { ...(snap.data() as StaffInvite), id: snap.id };
+      if (invite.status !== 'Pending') {
+        throw new Error(`This invitation is already ${invite.status}.`);
+      }
+      if (invite.email.toLowerCase() !== firebaseUser.email.toLowerCase()) {
+        throw new Error(`This invitation was issued for ${invite.email}. Sign in with that verified email.`);
+      }
+      if (invite.expiresAt && new Date(invite.expiresAt).getTime() < Date.now()) {
+        throw new Error('This invitation has expired. Request a new invite from Arun Khandelwal.');
+      }
+
+      const staffDoc: Record<string, unknown> = {
+        uid: firebaseUser.uid,
+        name: truncateText(invite.name || firebaseUser.displayName || 'Team Member', 120),
+        email: truncateText(firebaseUser.email.toLowerCase(), 160),
+        phone: truncateText(invite.phone || '', 40),
+        designation: truncateText(invite.designation || invite.staffRole, 140),
+        staffRole: invite.staffRole,
+        active: true,
+        invitedByUid: invite.invitedByUid,
+        invitedByEmail: invite.invitedByEmail,
+        inviteId: invite.id,
+        mfaEnabled: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'staffMembers', firebaseUser.uid), staffDoc);
+      batch.update(inviteRef, {
+        status: 'Accepted',
+        acceptedUid: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+        showToast(`Welcome aboard! Role assigned: ${invite.staffRole}.`);
+        return {
+          ...(staffDoc as unknown as StaffMember),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `staffMembers/${firebaseUser.uid}`);
+        throw err;
+      }
+    },
+    [firebaseUser, showToast]
+  );
+
+  const revokeStaffInvite = useCallback(
+    async (inviteId: string) => {
+      if (!firebaseUser || !isSuperAdmin) throw new Error('Super Admin required.');
+      try {
+        await updateDoc(doc(db, 'staffInvites', inviteId), {
+          status: 'Revoked',
+          updatedAt: serverTimestamp(),
+        });
+        void logAuditEvent('REVOKE_STAFF_INVITE', 'staffInvites', inviteId, `Revoked invite ${inviteId}`);
+        showToast('Staff invitation revoked.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staffInvites/${inviteId}`);
+      }
+    },
+    [firebaseUser, isSuperAdmin, logAuditEvent, showToast]
+  );
+
+  const updateStaffMemberRole = useCallback(
+    async (uid: string, staffRole: StaffRole) => {
+      if (!firebaseUser || !isSuperAdmin) throw new Error('Super Admin required.');
+      try {
+        await updateDoc(doc(db, 'staffMembers', uid), {
+          staffRole,
+          updatedAt: serverTimestamp(),
+        });
+        void logAuditEvent('UPDATE_STAFF_ROLE', 'staffMembers', uid, `Changed staff role to ${staffRole}`);
+        showToast(`Staff member role updated to ${staffRole}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staffMembers/${uid}`);
+      }
+    },
+    [firebaseUser, isSuperAdmin, logAuditEvent, showToast]
+  );
+
+  const toggleStaffActive = useCallback(
+    async (uid: string, active: boolean) => {
+      if (!firebaseUser || !isSuperAdmin) throw new Error('Super Admin required.');
+      try {
+        await updateDoc(doc(db, 'staffMembers', uid), {
+          active,
+          updatedAt: serverTimestamp(),
+        });
+        void logAuditEvent(
+          'TOGGLE_STAFF_ACTIVE',
+          'staffMembers',
+          uid,
+          `${active ? 'Activated' : 'Disabled'} staff access for ${uid}`
+        );
+        showToast(active ? 'Staff access enabled.' : 'Staff access suspended.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `staffMembers/${uid}`);
+      }
+    },
+    [firebaseUser, isSuperAdmin, logAuditEvent, showToast]
+  );
+
+  // CRM Leads Management
+  const saveCrmLead = useCallback(
+    async (payload: Omit<CrmLead, 'id' | 'createdAt' | 'updatedAt'>, existingId?: string) => {
+      if (!firebaseUser || !canSalesOrProperty) {
+        throw new Error('Sales Executive, Property Manager, or Super Admin access required.');
+      }
+      const id = existingId || generateSafeId('lead');
+      const ref = doc(db, 'crmLeads', id);
+      const sanitized = {
+        id,
+        customerName: truncateText(payload.customerName, 120),
+        phone: truncateText(payload.phone, 40),
+        email: truncateText(payload.email || '', 160),
+        preferredCity: truncateText(payload.preferredCity || 'Indore', 80),
+        interestedPropertyId: truncateText(payload.interestedPropertyId || '', 128),
+        interestedPropertyTitle: truncateText(payload.interestedPropertyTitle || '', 180),
+        propertyCategory: truncateText(payload.propertyCategory || '', 80),
+        budgetInr: Math.max(0, Math.min(50000000000, Number(payload.budgetInr) || 0)),
+        requirementType: (payload.requirementType === 'rent' ? 'rent' : 'buy') as ListingType,
+        enquiryDate: truncateText(payload.enquiryDate || new Date().toISOString().slice(0, 10), 40),
+        followUpDate: truncateText(payload.followUpDate || '', 40),
+        stage: payload.stage || ('New Lead' as CrmStage),
+        notes: truncateText(payload.notes || '', 2000),
+        assignedStaffUid: truncateText(payload.assignedStaffUid || firebaseUser.uid, 128),
+        assignedStaffName: truncateText(
+          payload.assignedStaffName || currentStaffMember?.name || userProfile?.name || 'Arun Khandelwal',
+          120
+        ),
+        sourceEnquiryId: truncateText(payload.sourceEnquiryId || '', 128),
+      };
+
+      try {
+        const snap = existingId ? await getDoc(ref) : null;
+        if (snap && snap.exists()) {
+          await updateDoc(ref, { ...sanitized, updatedAt: serverTimestamp() });
+          void logAuditEvent('UPDATE_CRM_LEAD', 'crmLeads', id, `Updated CRM lead ${sanitized.customerName} (${sanitized.stage})`);
+          showToast('CRM lead updated.');
+        } else {
+          await setDoc(ref, {
+            ...sanitized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          void logAuditEvent('CREATE_CRM_LEAD', 'crmLeads', id, `Added CRM lead ${sanitized.customerName}`);
+          showToast('CRM lead created.');
+        }
+        return id;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `crmLeads/${id}`);
+        throw err;
+      }
+    },
+    [firebaseUser, canSalesOrProperty, currentStaffMember, userProfile, logAuditEvent, showToast]
+  );
+
+  const updateCrmLeadStage = useCallback(
+    async (leadId: string, stage: CrmStage, notes?: string, followUpDate?: string) => {
+      if (!firebaseUser || !canSalesOrProperty) throw new Error('Access denied.');
+      try {
+        const patch: Record<string, unknown> = {
+          stage,
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof notes === 'string') patch.notes = truncateText(notes, 2000);
+        if (typeof followUpDate === 'string') patch.followUpDate = truncateText(followUpDate, 40);
+        await updateDoc(doc(db, 'crmLeads', leadId), patch);
+        void logAuditEvent('UPDATE_CRM_STAGE', 'crmLeads', leadId, `Moved lead ${leadId} to ${stage}`);
+        showToast(`Lead moved to ${stage}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `crmLeads/${leadId}`);
+      }
+    },
+    [firebaseUser, canSalesOrProperty, logAuditEvent, showToast]
+  );
+
+  const deleteCrmLead = useCallback(
+    async (leadId: string) => {
+      try {
+        await deleteDoc(doc(db, 'crmLeads', leadId));
+        void logAuditEvent('DELETE_CRM_LEAD', 'crmLeads', leadId, `Deleted CRM lead ${leadId}`);
+        showToast('CRM lead deleted.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `crmLeads/${leadId}`);
+      }
+    },
+    [logAuditEvent, showToast]
+  );
+
+  const promoteEnquiryToCrm = useCallback(
+    async (enquiry: Enquiry) => {
+      const matchedProp = properties.find((p) => p.id === enquiry.propertyId);
+      const createdId = await saveCrmLead({
+        customerName: enquiry.senderName,
+        phone: enquiry.senderPhone,
+        email: enquiry.senderEmail,
+        preferredCity: matchedProp?.city || 'Indore',
+        interestedPropertyId: enquiry.propertyId || '',
+        interestedPropertyTitle: enquiry.propertyTitle || 'General Advisory Enquiry',
+        propertyCategory: matchedProp?.category || '',
+        budgetInr: matchedProp?.priceInr || matchedProp?.monthlyRentInr || 0,
+        requirementType: matchedProp?.listingType || 'buy',
+        enquiryDate: new Date().toISOString().slice(0, 10),
+        followUpDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        stage: 'New Lead',
+        notes: enquiry.message,
+        assignedStaffUid: firebaseUser?.uid || '',
+        assignedStaffName: currentStaffMember?.name || userProfile?.name || 'Arun Khandelwal',
+        sourceEnquiryId: enquiry.id,
+      });
+      await updateEnquiryStatus(enquiry.id, 'In Review');
+      return createdId;
+    },
+    [properties, saveCrmLead, firebaseUser, currentStaffMember, userProfile, updateEnquiryStatus]
+  );
+
+  // Sales & Financial Ledger Management
+  const saveFinancialTransaction = useCallback(
+    async (
+      payload: Omit<FinancialTransaction, 'id' | 'recordedByUid' | 'recordedByName' | 'createdAt' | 'updatedAt'>,
+      existingId?: string
+    ) => {
+      if (!firebaseUser || !canManageFinance) {
+        throw new Error('Super Admin or Accountant privileges required.');
+      }
+      const id = existingId || generateSafeId('fin');
+      const ref = doc(db, 'financialTransactions', id);
+      const sanitized = {
+        id,
+        transactionType: payload.transactionType,
+        propertyId: truncateText(payload.propertyId || '', 128),
+        propertyTitle: truncateText(payload.propertyTitle || 'General Transaction', 180),
+        city: truncateText(payload.city || 'Indore', 80),
+        clientName: truncateText(payload.clientName || 'Client', 120),
+        dealValueInr: Math.max(0, Number(payload.dealValueInr) || 0),
+        commissionRatePct: Math.max(0, Math.min(100, Number(payload.commissionRatePct) || 0)),
+        commissionAmountInr: Math.max(0, Number(payload.commissionAmountInr) || 0),
+        bookingAmountInr: Math.max(0, Number(payload.bookingAmountInr) || 0),
+        paidAmountInr: Math.max(0, Number(payload.paidAmountInr) || 0),
+        pendingAmountInr: Math.max(0, Number(payload.pendingAmountInr) || 0),
+        expenseAmountInr: Math.max(0, Number(payload.expenseAmountInr) || 0),
+        paymentStatus: payload.paymentStatus || 'Pending',
+        transactionDate: truncateText(payload.transactionDate || new Date().toISOString().slice(0, 10), 40),
+        agreementPeriod: truncateText(payload.agreementPeriod || '', 80),
+        notes: truncateText(payload.notes || '', 1000),
+        recordedByUid: firebaseUser.uid,
+        recordedByName: truncateText(
+          currentStaffMember?.name || userProfile?.name || 'Arun Khandelwal',
+          120
+        ),
+      };
+
+      try {
+        const snap = existingId ? await getDoc(ref) : null;
+        if (snap && snap.exists()) {
+          await updateDoc(ref, { ...sanitized, updatedAt: serverTimestamp() });
+          void logAuditEvent('UPDATE_FINANCIAL_TX', 'financialTransactions', id, `Updated ${sanitized.transactionType} for ${sanitized.clientName}`);
+          showToast('Financial transaction updated.');
+        } else {
+          await setDoc(ref, {
+            ...sanitized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          void logAuditEvent('CREATE_FINANCIAL_TX', 'financialTransactions', id, `Recorded ${sanitized.transactionType} (${sanitized.clientName})`);
+          showToast('Financial transaction recorded.');
+        }
+        return id;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `financialTransactions/${id}`);
+        throw err;
+      }
+    },
+    [firebaseUser, canManageFinance, currentStaffMember, userProfile, logAuditEvent, showToast]
+  );
+
+  const deleteFinancialTransaction = useCallback(
+    async (txId: string) => {
+      try {
+        await deleteDoc(doc(db, 'financialTransactions', txId));
+        void logAuditEvent('DELETE_FINANCIAL_TX', 'financialTransactions', txId, `Deleted transaction ${txId}`);
+        showToast('Financial transaction deleted.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `financialTransactions/${txId}`);
+      }
+    },
+    [logAuditEvent, showToast]
+  );
+
+  const exportFullDatabaseBackup = useCallback(() => {
+    return {
+      exportedAt: new Date().toISOString(),
+      exportedBy: firebaseUser?.email || 'Super Admin',
+      app: 'AURELIA ESTATES',
+      collections: {
+        properties: firestoreProperties,
+        agents: firestoreAgents,
+        directoryEntities,
+        siteContent,
+        enquiries: allEnquiries,
+        siteVisits: allSiteVisits,
+        sellerSubmissions: allSubmissions,
+        clientRequirements: allRequirements,
+        officeVisitors: allOfficeVisitors,
+        verificationRecords,
+        crmLeads,
+        financialTransactions,
+        staffMembers,
+        staffInvites,
+      },
+    };
+  }, [
+    firebaseUser,
+    firestoreProperties,
+    firestoreAgents,
+    directoryEntities,
+    siteContent,
+    allEnquiries,
+    allSiteVisits,
+    allSubmissions,
+    allRequirements,
+    allOfficeVisitors,
+    verificationRecords,
+    crmLeads,
+    financialTransactions,
+    staffMembers,
+    staffInvites,
+  ]);
+
+  const restoreDatabaseBackup = useCallback(
+    async (backupPayload: Record<string, unknown>) => {
+      if (!firebaseUser || !isSuperAdmin) {
+        throw new Error('Only Super Admin can restore database backups.');
+      }
+      const collections = backupPayload.collections as Record<string, unknown> | undefined;
+      if (!collections || typeof collections !== 'object') {
+        throw new Error('Invalid backup structure: missing "collections" object.');
+      }
+
+      let restoredCount = 0;
+      const batch = writeBatch(db);
+
+      const propList = Array.isArray(collections.properties) ? collections.properties : [];
+      for (const item of propList.slice(0, 120)) {
+        const p = item as Property;
+        if (!p?.id || !p?.title) continue;
+        const { isLocalOnly: _omit, createdAt: _c, updatedAt: _u, ownerUid: _o, ...rest } = p;
+        const sanitized = sanitizePropertyPayload(rest, p.id, true);
+        batch.set(doc(db, 'properties', p.id), {
+          ...sanitized,
+          ownerUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        restoredCount += 1;
+      }
+
+      const dirList = Array.isArray(collections.directoryEntities) ? collections.directoryEntities : [];
+      for (const item of dirList.slice(0, 80)) {
+        const d = item as DirectoryEntity;
+        if (!d?.id || !d?.name) continue;
+        batch.set(doc(db, 'directoryEntities', d.id), {
+          ...d,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        restoredCount += 1;
+      }
+
+      if (restoredCount === 0) {
+        throw new Error('No valid restorable records found in backup file.');
+      }
+
+      try {
+        await batch.commit();
+        void logAuditEvent(
+          'RESTORE_BACKUP',
+          'system',
+          'backup',
+          `Restored ${restoredCount} records from JSON backup`
+        );
+        showToast(`Restored ${restoredCount} records to Firestore.`);
+        return restoredCount;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'backup');
+        throw err;
+      }
+    },
+    [firebaseUser, isSuperAdmin, logAuditEvent, showToast]
+  );
 
   const value: AppContextValue = {
     authReady,
     firebaseUser,
     userProfile,
+    currentStaffMember,
+    currentStaffRole,
+    isSuperAdmin,
     isAdmin,
     isAgent,
+    canAccessTab,
+    sessionExpiringSoon,
     loadingData,
     properties,
+    publicProperties,
+    cities,
     agents,
     directoryEntities,
     siteContent,
@@ -1943,6 +3231,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     allRequirements,
     allOfficeVisitors,
     verificationRecords,
+    staffMembers,
+    staffInvites,
+    myPendingInvites,
+    crmLeads,
+    financialTransactions,
+    auditLogs,
     quotaExceeded,
     toastMessage,
     showToast,
@@ -1958,6 +3252,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     submitEnquiry,
     scheduleSiteVisit,
     updateSiteVisitStatus,
+    updateSiteVisitDetails,
     submitClientRequirement,
     updateClientRequirement,
     deleteClientRequirement,
@@ -1967,6 +3262,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     submitSellerProperty,
     saveProperty,
     bulkImportProperties,
+    bulkUpdateProperties,
     updatePropertyVerificationStatus,
     removeExpiredListings,
     deleteProperty,
@@ -1980,6 +3276,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateSellerSubmissionStatus,
     updateUserRole,
     seedSampleCatalogToFirestore,
+    logAuditEvent,
+    createStaffInvite,
+    fetchInviteById,
+    acceptStaffInvite,
+    revokeStaffInvite,
+    updateStaffMemberRole,
+    toggleStaffActive,
+    saveCrmLead,
+    updateCrmLeadStage,
+    deleteCrmLead,
+    promoteEnquiryToCrm,
+    saveFinancialTransaction,
+    deleteFinancialTransaction,
+    exportFullDatabaseBackup,
+    restoreDatabaseBackup,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

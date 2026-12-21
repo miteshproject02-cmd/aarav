@@ -1,11 +1,13 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { CITY_MARKETS, EDITORIAL_BRAND_IMAGES } from '../data/sampleData';
+import { MeetDirectorSection } from '../components/MeetDirectorSection';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
+import { EDITORIAL_BRAND_IMAGES } from '../data/sampleData';
 import { getInitials } from '../lib/format';
 
 export const AboutPage: React.FC = () => {
-  const { agents, siteContent } = useApp();
+  const { agents, siteContent, cities } = useApp();
 
   return (
     <main className="min-h-screen bg-[#F8F6F1] text-[#171717]">
@@ -15,13 +17,15 @@ export const AboutPage: React.FC = () => {
             About AURELIA ESTATES · {siteContent.tagline}
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl font-normal leading-[1.08]">
-            Verified Real Estate Intelligence Across 12 Indian Cities.
+            {siteContent.aboutHeading ||
+              `Verified Real Estate Intelligence Across ${cities.length} Indian Cities.`}
           </h1>
           <p className="text-base text-[#4A4A4A] leading-relaxed">
-            AURELIA ESTATES serves homebuyers, family offices, and enterprise corporate occupiers across Indore, Mumbai, Pune, Bengaluru, Delhi NCR, Hyderabad, Ahmedabad, Jaipur, Bhopal, Chennai, Gurugram, and Noida.
+            {siteContent.aboutBody ||
+              `AURELIA ESTATES serves homebuyers, family offices, and enterprise corporate occupiers across ${cities.map((c) => c.name).join(', ')}.`}
           </p>
           <p className="text-base text-[#4A4A4A] leading-relaxed">
-            We reject fabricated listings, misleading stock photography, and blurred rent-versus-sale pricing. Every property dossier separates monthly leases from purchase prices up to ₹100 Crore and displays transparent source provenance and audit status.
+            We reject fabricated listings, misleading stock photography, and blurred rent-versus-sale pricing. Every property dossier separates monthly leases from purchase prices (₹25,000 to ₹100 Crore) and displays transparent source provenance and audit status.
           </p>
           <div className="pt-2 flex flex-wrap gap-4">
             <Link
@@ -66,7 +70,7 @@ export const AboutPage: React.FC = () => {
             {
               index: '03.',
               title: 'Pan-India Regional Desks',
-              copy: `Dedicated local market coverage across ${CITY_MARKETS.length} high-growth Indian metropolitan corridors.`,
+              copy: `Dedicated local market coverage across ${cities.length} high-growth Indian metropolitan corridors.`,
             },
           ].map((val) => (
             <div key={val.index} className="pt-6 border-t border-white/15">
@@ -78,9 +82,14 @@ export const AboutPage: React.FC = () => {
         </div>
       </section>
 
+      <MeetDirectorSection tone="light" />
+
       <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20">
+        <div className="mb-12">
+          <NationwideDirectorStrip contextLabel="About AURELIA ESTATES & Nationwide Desk" compact />
+        </div>
         <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C] font-medium mb-2">
-          Regional Directors
+          Regional Advisory Partners
         </p>
         <h2 className="font-serif text-3xl sm:text-4xl font-normal mb-10">
           AURELIA ESTATES Advisory Team

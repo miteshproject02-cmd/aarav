@@ -1,23 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronDown, Menu, Scale, Shield, User, X } from 'lucide-react';
+import { ChevronDown, Menu, MessageCircle, Phone, Scale, Shield, User, X } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useApp } from '../context/AppContext';
-import { CITY_MARKETS } from '../data/sampleData';
+import { OFFICIAL_DIRECTOR } from '../config/officialContact';
+import { buildDirectorWhatsAppHref } from '../lib/format';
 
 const CATEGORY_QUICK_LINKS = [
-  { label: 'Luxury Villas', to: '/properties?category=Luxury+Villas', note: 'Gated & estate villas' },
-  { label: 'Premium Apartments', to: '/properties?categoryGroup=Residential&q=Apartment', note: '1–4 BHK & Penthouses' },
-  { label: 'Office Spaces', to: '/properties?category=Office+Spaces', note: 'Grade-A & IT Parks' },
-  { label: 'Commercial Properties', to: '/properties?categoryGroup=Commercial', note: 'Showrooms, Retail & Parks' },
+  { label: 'Luxury Villas & Bungalows', to: '/properties?category=Luxury+Villas', note: 'Gated & estate villas' },
+  { label: 'Flats & Penthouses', to: '/properties?category=Residential+Flats+%26+Apartments', note: '1–4 BHK & Penthouses' },
+  { label: 'Office Spaces & IT Parks', to: '/properties?category=Office+Spaces', note: 'Corporate & Business Parks' },
+  { label: 'Warehouses & Industrial', to: '/properties?category=Warehouses+%26+Logistics+Parks', note: 'Dewas Naka, Pithampur & Hubs' },
+  { label: 'Commercial Properties', to: '/properties?categoryGroup=Commercial', note: 'Showrooms, Malls & Hotels' },
   { label: 'Investment Assets', to: '/properties?categoryGroup=Investment', note: 'Pre-leased & yield mandates' },
   { label: 'All Properties', to: '/properties', note: 'Full pan-India catalog' },
 ];
 
 export const Navbar: React.FC = () => {
   const { pathname } = useLocation();
-  const { firebaseUser, isAdmin, isAgent, compareList } = useApp();
+  const { firebaseUser, isAdmin, isAgent, compareList, cities, siteContent } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'categories' | 'cities' | null>(null);
   const navRef = useRef<HTMLDivElement>(null);
@@ -59,11 +61,11 @@ export const Navbar: React.FC = () => {
     >
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 h-20 flex items-center justify-between gap-4">
         <Link to="/" aria-label="AURELIA ESTATES Home" className="shrink-0">
-          <BrandMark compact />
+          <BrandMark compact logoSrc={siteContent.companyLogoUrl} />
         </Link>
 
         {/* Minimal Luxury Desktop Navigation with Categories & Cities Dropdowns */}
-        <nav className="hidden lg:flex items-center gap-6" aria-label="Primary Navigation">
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-6" aria-label="Primary Navigation">
           <Link to="/buy" className={linkClass(pathname === '/buy')}>
             Buy
           </Link>
@@ -128,12 +130,12 @@ export const Navbar: React.FC = () => {
             </button>
 
             {openMenu === 'cities' && (
-              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-4 w-[460px] bg-white border border-[#E9E7E2] shadow-xl p-5 z-50">
+              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-4 w-[500px] bg-white border border-[#E9E7E2] shadow-xl p-5 z-50">
                 <p className="px-2 pb-2.5 mb-2 border-b border-[#E9E7E2] text-[11px] uppercase tracking-[0.18em] text-[#A6864C]">
-                  12 Indian Real Estate Markets
+                  {cities.length} Indian Real Estate Markets
                 </p>
                 <div className="grid grid-cols-2 gap-1">
-                  {CITY_MARKETS.map((city) => (
+                  {cities.map((city) => (
                     <Link
                       key={city.slug}
                       to={`/city/${city.slug}`}
@@ -176,14 +178,14 @@ export const Navbar: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] hover:bg-[#C6A66B] transition-colors whitespace-nowrap"
           >
             <span>Post Property</span>
-            <span className="px-1.5 py-0.5 bg-[#171717] text-[#C6A66B] text-[9px] font-mono uppercase tracking-[0.12em]">
+            <span className="hidden xl:inline px-1.5 py-0.5 bg-[#171717] text-[#C6A66B] text-[9px] font-mono uppercase tracking-[0.12em]">
               FREE
             </span>
           </Link>
 
           <Link
             to="/compare"
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 text-xs font-medium border transition-colors whitespace-nowrap ${
               compareList.length > 0
                 ? 'border-[#C6A66B] bg-[#C6A66B]/10 text-[#171717]'
                 : 'border-[#E9E7E2] text-[#525252] hover:border-[#171717] hover:text-[#171717]'
@@ -191,7 +193,7 @@ export const Navbar: React.FC = () => {
             aria-label={`Compare properties (${compareList.length} selected)`}
           >
             <Scale className="w-3.5 h-3.5 text-[#A6864C]" />
-            <span>Compare</span>
+            <span className="hidden xl:inline">Compare</span>
             {compareList.length > 0 && (
               <span className="font-mono tabular-nums text-[11px] font-semibold">
                 ({compareList.length})
@@ -201,17 +203,16 @@ export const Navbar: React.FC = () => {
 
           <PWAInstallButton compact />
 
+          <Link
+            to={isAdmin ? '/admin/dashboard' : '/admin/login'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#171717] text-[#171717] hover:bg-[#171717] hover:text-[#F8F6F1] transition-colors whitespace-nowrap"
+          >
+            <Shield className="w-3.5 h-3.5 text-[#A6864C]" />
+            Admin
+          </Link>
+
           {firebaseUser ? (
             <div className="flex items-center gap-2">
-              {isAdmin && (
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#171717] text-[#171717] hover:bg-[#171717] hover:text-[#F8F6F1] transition-colors whitespace-nowrap"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  Admin
-                </Link>
-              )}
               {isAgent && !isAdmin && (
                 <Link
                   to="/agent"
@@ -239,7 +240,15 @@ export const Navbar: React.FC = () => {
         </div>
 
         {/* Mobile Controls */}
-        <div className="flex lg:hidden items-center gap-2">
+        <div className="flex lg:hidden items-center gap-1.5">
+          <Link
+            to={isAdmin ? '/admin/dashboard' : '/admin/login'}
+            aria-label="Open Admin Panel"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#171717] text-[#171717] text-[11px] font-medium whitespace-nowrap"
+          >
+            <Shield className="w-3.5 h-3.5 text-[#A6864C]" />
+            Admin
+          </Link>
           <Link
             to="/compare"
             aria-label="Compare properties"
@@ -305,10 +314,10 @@ export const Navbar: React.FC = () => {
 
           <div>
             <p className="text-[11px] uppercase tracking-[0.18em] text-[#A6864C] mb-2.5">
-              12 Indian Cities
+              {cities.length} Indian Cities
             </p>
             <div className="grid grid-cols-3 gap-2">
-              {CITY_MARKETS.map((city) => (
+              {cities.map((city) => (
                 <Link
                   key={city.slug}
                   to={`/city/${city.slug}`}
@@ -317,6 +326,45 @@ export const Navbar: React.FC = () => {
                   {city.name}
                 </Link>
               ))}
+            </div>
+          </div>
+
+          <div className="bg-[#171717] text-[#F8F6F1] border border-[#C6A66B]/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.18em] text-[#C6A66B]">
+                  Official Director Desk
+                </p>
+                <p className="font-serif text-base text-[#F8F6F1] mt-0.5">
+                  {OFFICIAL_DIRECTOR.name}
+                </p>
+              </div>
+              <a
+                href={OFFICIAL_DIRECTOR.phoneTel}
+                className="font-mono text-xs font-semibold text-[#C6A66B] tabular-nums"
+              >
+                {OFFICIAL_DIRECTOR.phoneDisplay}
+              </a>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={OFFICIAL_DIRECTOR.phoneTel}
+                className="py-2.5 px-3 bg-[#F8F6F1] text-[#171717] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Phone className="w-3.5 h-3.5 text-[#A6864C]" />
+                Call Now
+              </a>
+              <a
+                href={buildDirectorWhatsAppHref(
+                  `Hello Mr. ${OFFICIAL_DIRECTOR.name}, I would like assistance from ${OFFICIAL_DIRECTOR.companyName}.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-2.5 px-3 bg-[#C6A66B] text-[#171717] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                WhatsApp
+              </a>
             </div>
           </div>
 
@@ -334,6 +382,13 @@ export const Navbar: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap gap-2.5 pt-2">
+            <Link
+              to={isAdmin ? '/admin/dashboard' : '/admin/login'}
+              className="flex-1 text-center py-2.5 border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] text-sm font-medium inline-flex items-center justify-center gap-1.5"
+            >
+              <Shield className="w-4 h-4 text-[#A6864C]" />
+              Admin Panel
+            </Link>
             {firebaseUser ? (
               <>
                 <Link
@@ -345,24 +400,16 @@ export const Navbar: React.FC = () => {
                 {isAgent && (
                   <Link
                     to="/agent"
-                    className="flex-1 text-center py-2.5 border border-[#171717] text-[#171717] text-sm font-medium"
+                    className="w-full text-center py-2.5 border border-[#171717] text-[#171717] text-sm font-medium"
                   >
                     Agent Desk
-                  </Link>
-                )}
-                {isAdmin && (
-                  <Link
-                    to="/admin"
-                    className="flex-1 text-center py-2.5 border border-[#C6A66B] bg-[#C6A66B]/15 text-[#171717] text-sm font-medium"
-                  >
-                    Admin Panel
                   </Link>
                 )}
               </>
             ) : (
               <Link
                 to="/login"
-                className="w-full text-center py-3 bg-[#171717] text-[#F8F6F1] text-sm font-medium"
+                className="flex-1 text-center py-2.5 bg-[#171717] text-[#F8F6F1] text-sm font-medium"
               >
                 Sign In / Register
               </Link>

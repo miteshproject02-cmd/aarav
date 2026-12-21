@@ -6,7 +6,10 @@ import {
   Building2,
   CheckCircle2,
   ClipboardList,
-  MapPin,
+  Factory,
+  MessageCircle,
+  Phone,
+  Scale,
   Search,
   ShieldCheck,
   Star,
@@ -14,33 +17,81 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
+import { EMICalculator } from '../components/EMICalculator';
 import { PropertyCard } from '../components/PropertyCard';
+import { MeetDirectorSection } from '../components/MeetDirectorSection';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
+import { OFFICIAL_DIRECTOR } from '../config/officialContact';
+import { AI_LABEL, getCategoryVisualGallery } from '../lib/propertyImages';
 import {
   ALL_PROPERTY_CATEGORIES,
-  CITY_MARKETS,
-  CLIENT_TESTIMONIALS,
   EDITORIAL_BRAND_IMAGES,
   LANDMARK_PROJECTS,
 } from '../data/sampleData';
-import { formatBudgetRange, formatTimestamp, RENT_BUDGET_STEPS, SALE_BUDGET_STEPS } from '../lib/format';
+import {
+  buildDirectorWhatsAppHref,
+  formatBudgetRange,
+  formatTimestamp,
+  isClosedOrUnavailableStatus,
+  RENT_BUDGET_STEPS,
+  SALE_BUDGET_STEPS,
+} from '../lib/format';
 import { ListingType } from '../types';
 
-type SearchIntent = 'buy' | 'rent' | 'commercial' | 'projects' | 'plots';
+type SearchIntent = 'buy' | 'rent' | 'commercial' | 'investment' | 'projects' | 'plots';
+
+const BUDGET_EXPLORERS = [
+  { label: 'Under ₹50 Lakhs', sub: 'Plots, starter homes & compact offices', to: '/buy?max=5000000' },
+  { label: '₹50 L — ₹1.5 Cr', sub: '2–3 BHK apartments & retail shops', to: '/buy?min=5000000&max=15000000' },
+  { label: '₹1.5 Cr — ₹5 Cr', sub: 'Luxury apartments, villas & showrooms', to: '/buy?min=15000000&max=50000000' },
+  { label: '₹5 Cr — ₹25 Cr', sub: 'Signature estates, corporate floors & sheds', to: '/buy?min=50000000&max=250000000' },
+  { label: '₹25 Cr — ₹100 Cr', sub: 'Full buildings, parks & institutional assets', to: '/buy?min=250000000&max=1000000000' },
+  { label: 'Leases ₹25k+/mo', sub: 'Corporate, retail & warehouse rentals', to: '/rent?min=25000' },
+];
+
+const PROPERTY_TYPE_EXPLORERS = [
+  {
+    group: 'Residential',
+    desc: 'Luxury villas, bungalows, apartments, penthouses, duplexes, farmhouses & plots',
+    to: '/properties?categoryGroup=Residential',
+    items: ['Luxury Villas', '3 BHK Apartments', 'Luxury Penthouses', 'Residential Plots'],
+  },
+  {
+    group: 'Commercial',
+    desc: 'Corporate offices, IT parks, coworking hubs, retail shops, showrooms & malls',
+    to: '/properties?categoryGroup=Commercial',
+    items: ['Corporate Offices', 'Office Spaces', 'Showrooms', 'Commercial Buildings'],
+  },
+  {
+    group: 'Industrial',
+    desc: 'Warehouses, logistics parks, manufacturing units, sheds, cold storage & plots',
+    to: '/properties?category=Warehouses',
+    items: ['Warehouses', 'Warehouses & Logistics Parks', 'Industrial Properties', 'Industrial Plots'],
+  },
+  {
+    group: 'Investment',
+    desc: 'Pre-leased commercial assets, rental income portfolios & development land',
+    to: '/properties?categoryGroup=Investment',
+    items: ['Pre-Leased Properties', 'Rental Income Properties', 'Commercial Investments', 'Resale Properties'],
+  },
+];
 
 const TRENDING_CORRIDORS = [
   { label: 'Vijay Nagar, Indore', city: 'Indore', q: 'Vijay Nagar' },
   { label: 'Super Corridor, Indore', city: 'Indore', q: 'Super Corridor' },
+  { label: 'Dewas Naka Logistics, Indore', city: 'Indore', q: 'Dewas Naka' },
   { label: 'BKC, Mumbai', city: 'Mumbai', q: 'Bandra Kurla' },
   { label: 'Hebbal, Bengaluru', city: 'Bengaluru', q: 'Hebbal' },
   { label: 'Kharadi, Pune', city: 'Pune', q: 'Kharadi' },
-  { label: 'Golf Course Ext., Gurugram', city: 'Gurugram', q: 'Golf Course' },
-  { label: 'HITEC City, Hyderabad', city: 'Hyderabad', q: 'HITEC' },
+  { label: 'Salt Lake, Kolkata', city: 'Kolkata', q: 'Salt Lake' },
+  { label: 'Vesu, Surat', city: 'Surat', q: 'Vesu' },
 ];
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const {
-    properties,
+    publicProperties,
+    cities,
     agents,
     siteContent,
     publicRequirements,
@@ -84,21 +135,24 @@ export const HomePage: React.FC = () => {
     if (intent === 'commercial') {
       params.set('categoryGroup', 'Commercial');
     }
+    if (intent === 'investment') {
+      params.set('categoryGroup', 'Investment');
+    }
     if (category) params.set('category', category);
     if (minPrice) params.set('min', minPrice);
     if (maxPrice) params.set('max', maxPrice);
     const route =
       intent === 'rent'
         ? '/rent'
-        : intent === 'commercial' || intent === 'plots'
+        : intent === 'commercial' || intent === 'investment' || intent === 'plots'
           ? '/properties'
           : '/buy';
     navigate(`${route}${params.toString() ? `?${params.toString()}` : ''}`);
   };
 
   const activeProperties = useMemo(
-    () => properties.filter((p) => p.verificationStatus !== 'Expired'),
-    [properties]
+    () => publicProperties.filter((p) => !isClosedOrUnavailableStatus(p.verificationStatus)),
+    [publicProperties]
   );
 
   const featuredProperties = useMemo(
@@ -109,7 +163,12 @@ export const HomePage: React.FC = () => {
   const luxuryVillas = useMemo(
     () =>
       activeProperties
-        .filter((p) => p.category === 'Luxury Villas' || p.category === 'Bungalows')
+        .filter(
+          (p) =>
+            p.category === 'Luxury Villas' ||
+            p.category === 'Bungalows' ||
+            p.category === 'Independent Bungalows'
+        )
         .slice(0, 3),
     [activeProperties]
   );
@@ -135,6 +194,35 @@ export const HomePage: React.FC = () => {
   );
 
   const newlyListed = useMemo(() => activeProperties.slice(0, 3), [activeProperties]);
+
+  const industrialWarehouses = useMemo(
+    () =>
+      activeProperties
+        .filter((p) => {
+          const cat = p.category.toLowerCase();
+          return (
+            cat.includes('warehouse') ||
+            cat.includes('logistics') ||
+            cat.includes('industrial') ||
+            cat.includes('cold storage') ||
+            cat.includes('distribution') ||
+            cat.includes('manufacturing')
+          );
+        })
+        .slice(0, 3),
+    [activeProperties]
+  );
+
+  const readyToMoveProperties = useMemo(
+    () =>
+      activeProperties
+        .filter((p) => {
+          const status = (p.possessionStatus || '').toLowerCase();
+          return status.includes('ready') || status.includes('immediate');
+        })
+        .slice(0, 3),
+    [activeProperties]
+  );
 
   const investmentOpportunities = useMemo(
     () =>
@@ -163,7 +251,7 @@ export const HomePage: React.FC = () => {
       {/* HERO SECTION */}
       <section className="relative min-h-[84vh] flex items-end bg-[#171717] text-[#F8F6F1] overflow-hidden">
         <img
-          src={EDITORIAL_BRAND_IMAGES.heroVilla}
+          src={siteContent.bannerImageUrl || EDITORIAL_BRAND_IMAGES.heroVilla}
           alt="AURELIA ESTATES architectural showcase"
           className="absolute inset-0 w-full h-full object-cover opacity-50"
         />
@@ -185,6 +273,17 @@ export const HomePage: React.FC = () => {
             <p className="mt-5 text-base sm:text-lg text-[#F8F6F1]/80 max-w-2xl leading-relaxed">
               {siteContent.heroSubheading}
             </p>
+            {siteContent.bannerCtaLabel && (
+              <div className="mt-6">
+                <Link
+                  to={siteContent.bannerCtaLink || '/properties'}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C6A66B] text-[#171717] text-xs font-semibold uppercase tracking-[0.14em] hover:bg-[#d5b77d]"
+                >
+                  {siteContent.bannerCtaLabel}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            )}
           </motion.div>
 
           {/* MagicBricks / 99acres Style Multi-Tab Portal Search Console */}
@@ -199,6 +298,7 @@ export const HomePage: React.FC = () => {
                     { id: 'buy', label: 'Buy' },
                     { id: 'rent', label: 'Rent / Lease' },
                     { id: 'commercial', label: 'Commercial' },
+                    { id: 'investment', label: 'Investment' },
                     { id: 'projects', label: 'New Projects' },
                     { id: 'plots', label: 'Plots & Land' },
                   ] as const
@@ -225,7 +325,7 @@ export const HomePage: React.FC = () => {
               </div>
               <p className="text-xs text-[#5C5C5C] font-mono tabular-nums">
                 {mode === 'buy'
-                  ? 'Purchase Scale: ₹25 Lakhs — ₹100 Crore'
+                  ? 'Purchase Scale: ₹25,000 — ₹100 Crore'
                   : 'Monthly Lease Scale: ₹25,000/mo — ₹50 Lakhs/mo'}
               </p>
             </div>
@@ -240,8 +340,8 @@ export const HomePage: React.FC = () => {
                   onChange={(e) => setCityQuery(e.target.value)}
                   className="w-full px-3 py-2.5 bg-white border border-[#D8D5CE] text-sm focus:outline-none focus:border-[#171717]"
                 >
-                  <option value="">All 12 Cities</option>
-                  {CITY_MARKETS.map((c) => (
+                  <option value="">All {cities.length} Cities</option>
+                  {cities.map((c) => (
                     <option key={c.slug} value={c.name}>
                       {c.name}
                     </option>
@@ -640,6 +740,67 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      {/* 5B. INDUSTRIAL WAREHOUSES & LOGISTICS */}
+      {industrialWarehouses.length > 0 && (
+        <section className="bg-[#F8F6F1] border-t border-[#E9E7E2] py-20">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-8 border-b border-[#E9E7E2]">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C] inline-flex items-center gap-1.5">
+                  <Factory className="w-3.5 h-3.5" />
+                  Dewas Naka · Pithampur · Sanwer Road & Pan-India Corridors
+                </p>
+                <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
+                  Industrial Warehouses &amp; Logistics Parks
+                </h2>
+              </div>
+              <Link
+                to="/properties?category=Warehouses"
+                className="inline-flex items-center gap-2 text-sm font-medium text-[#171717] hover:text-[#A6864C]"
+              >
+                Explore Industrial Portfolio <ArrowRight className="w-4 h-4" />
+              </Link>
+            </div>
+
+            <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-7">
+              {industrialWarehouses.map((p) => (
+                <PropertyCard key={p.id} property={p} />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 5C. READY-TO-MOVE PROPERTIES */}
+      {readyToMoveProperties.length > 0 && (
+        <section className="bg-white border-y border-[#E9E7E2] py-20">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-8 border-b border-[#E9E7E2]">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+                  Immediate Possession
+                </p>
+                <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
+                  Ready-to-Move Properties
+                </h2>
+              </div>
+              <Link
+                to="/properties"
+                className="inline-flex items-center gap-2 text-sm font-medium text-[#171717] hover:text-[#A6864C]"
+              >
+                View All Ready Assets <ArrowRight className="w-4 h-4" />
+              </Link>
+            </div>
+
+            <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-7">
+              {readyToMoveProperties.map((p) => (
+                <PropertyCard key={p.id} property={p} />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* 6. LANDMARK DEVELOPMENTS */}
       <section className="bg-[#171717] text-[#F8F6F1] py-20">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
@@ -661,46 +822,74 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="mt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {LANDMARK_PROJECTS.map((proj) => (
-              <div
-                key={proj.id}
-                className="border border-white/15 bg-[#1F1F1F] p-6 flex flex-col justify-between"
-              >
-                <div>
-                  <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#C6A66B]">
-                    {proj.city} · {proj.categoryGroup}
-                  </p>
-                  <h3 className="mt-2 font-serif text-2xl font-normal text-[#F8F6F1]">
-                    {proj.name}
-                  </h3>
-                  <p className="mt-1 text-xs text-[#F8F6F1]/65">
-                    {proj.developer} · {proj.locality}
-                  </p>
-                  <p className="mt-4 text-sm text-[#F8F6F1]/80 leading-relaxed">
-                    {proj.summary}
-                  </p>
-                </div>
+            {LANDMARK_PROJECTS.map((proj) => {
+              const projVisual = getCategoryVisualGallery(
+                proj.projectCategoryLabel || proj.configurations || '',
+                proj.categoryGroup,
+                proj.id,
+                proj.name,
+                proj.city
+              );
+              return (
+                <div
+                  key={proj.id}
+                  className="group border border-white/15 bg-[#1F1F1F] overflow-hidden flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#141414]">
+                      <img
+                        src={projVisual.images[0]}
+                        alt={`${proj.name} — ${projVisual.labels[0]}`}
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                      />
+                      <span
+                        className={`absolute bottom-2.5 left-3 max-w-[90%] truncate px-2 py-0.5 text-[10px] font-mono uppercase tracking-[0.08em] ${
+                          projVisual.isReal
+                            ? 'bg-emerald-950/90 text-emerald-200 border border-emerald-400/35'
+                            : 'bg-[#171717]/85 text-[#C6A66B]'
+                        }`}
+                      >
+                        {projVisual.isReal ? projVisual.labels[0] : AI_LABEL}
+                      </span>
+                    </div>
+                    <div className="p-6">
+                      <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#C6A66B]">
+                        {proj.city} · {proj.categoryGroup}
+                      </p>
+                      <h3 className="mt-2 font-serif text-2xl font-normal text-[#F8F6F1]">
+                        {proj.name}
+                      </h3>
+                      <p className="mt-1 text-xs text-[#F8F6F1]/65">
+                        {proj.developer} · {proj.locality}
+                      </p>
+                      <p className="mt-4 text-sm text-[#F8F6F1]/80 leading-relaxed">
+                        {proj.summary}
+                      </p>
+                    </div>
+                  </div>
 
-                <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between gap-3 text-xs">
-                  <span className="font-mono text-[#C6A66B]">{proj.priceNote}</span>
-                  <Link
-                    to={`/city/${proj.citySlug}`}
-                    className="inline-flex items-center gap-1 text-[#F8F6F1] hover:text-[#C6A66B] whitespace-nowrap shrink-0"
-                  >
-                    City Hub <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
+                  <div className="px-6 pb-6 pt-4 border-t border-white/10 flex items-center justify-between gap-3 text-xs">
+                    <span className="font-mono text-[#C6A66B]">{proj.priceNote}</span>
+                    <Link
+                      to={`/city/${proj.citySlug}`}
+                      className="inline-flex items-center gap-1 text-[#F8F6F1] hover:text-[#C6A66B] whitespace-nowrap shrink-0"
+                    >
+                      City Hub <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </section>
 
-      {/* 7. EXPLORE BY CITY (ALL 12 DEDICATED INDIAN MARKETS) */}
+      {/* 7. EXPLORE BY CITY (ALL 16 DEDICATED INDIAN MARKETS) */}
       <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20">
         <div className="pb-8 border-b border-[#E9E7E2]">
           <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
-            12 Dedicated City Portals
+            {cities.length} Dedicated City Portals
           </p>
           <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
             Explore by Indian City
@@ -711,7 +900,7 @@ export const HomePage: React.FC = () => {
         </div>
 
         <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {CITY_MARKETS.map((city) => {
+          {cities.map((city) => {
             const count = cityCounts[city.name.toLowerCase()] || 0;
             return (
               <Link
@@ -774,6 +963,107 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      {/* 8B. EXPLORE BY BUDGET & PROPERTY TYPE */}
+      <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20 space-y-16">
+        <div>
+          <div className="pb-6 border-b border-[#E9E7E2]">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+              Purchase &amp; Lease Brackets
+            </p>
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
+              Explore by Budget
+            </h2>
+          </div>
+          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {BUDGET_EXPLORERS.map((tier) => (
+              <Link
+                key={tier.label}
+                to={tier.to}
+                className="group bg-white border border-[#E9E7E2] p-6 hover:border-[#C6A66B] transition-colors flex items-center justify-between gap-4"
+              >
+                <div>
+                  <h3 className="font-serif text-2xl font-normal text-[#171717] group-hover:text-[#A6864C] transition-colors">
+                    {tier.label}
+                  </h3>
+                  <p className="mt-1 text-xs text-[#5C5C5C]">{tier.sub}</p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#A6864C] shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="pb-6 border-b border-[#E9E7E2]">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+              Complete Asset Spectrum
+            </p>
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
+              Explore by Property Type
+            </h2>
+          </div>
+          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {PROPERTY_TYPE_EXPLORERS.map((bucket) => (
+              <div
+                key={bucket.group}
+                className="bg-white border border-[#E9E7E2] p-6 flex flex-col justify-between gap-5"
+              >
+                <div>
+                  <Link
+                    to={bucket.to}
+                    className="font-serif text-2xl font-normal text-[#171717] hover:text-[#A6864C] inline-flex items-center gap-1.5"
+                  >
+                    {bucket.group}
+                    <ArrowRight className="w-4 h-4 text-[#A6864C]" />
+                  </Link>
+                  <p className="mt-2 text-xs text-[#5C5C5C] leading-relaxed">{bucket.desc}</p>
+                  <div className="mt-4 flex flex-wrap gap-1.5">
+                    {bucket.items.map((item) => (
+                      <Link
+                        key={item}
+                        to={`/properties?category=${encodeURIComponent(item)}`}
+                        className="px-2.5 py-1 bg-[#F8F6F1] border border-[#E9E7E2] text-[11px] text-[#3A3A3A] hover:border-[#171717] transition-colors"
+                      >
+                        {item}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 8C. HOME LOAN CALCULATOR & PROPERTY COMPARISON */}
+      <section className="bg-[#F8F6F1] border-y border-[#E9E7E2] py-20">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 space-y-8">
+          <EMICalculator propertyPriceInr={15000000} city="Indore" editablePrice />
+
+          <div className="bg-[#171717] text-[#F8F6F1] border border-[#C6A66B]/30 p-7 sm:p-9 flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="max-w-2xl">
+              <p className="text-[11px] uppercase tracking-[0.2em] text-[#C6A66B] inline-flex items-center gap-1.5">
+                <Scale className="w-3.5 h-3.5" />
+                Side-by-Side Due Diligence
+              </p>
+              <h3 className="mt-2 font-serif text-2xl sm:text-3xl font-normal">
+                Compare Properties Before You Decide
+              </h3>
+              <p className="mt-2 text-sm text-[#F8F6F1]/75 leading-relaxed">
+                Evaluate carpet area, price per sq. ft., monthly lease terms, possession timeline, RERA status, and amenities across shortlisted residential, commercial, and industrial assets.
+              </p>
+            </div>
+            <Link
+              to="/compare"
+              className="px-6 py-3.5 bg-[#C6A66B] text-[#171717] text-xs font-semibold uppercase tracking-[0.14em] hover:bg-[#d5b77d] transition-colors inline-flex items-center gap-2 shrink-0"
+            >
+              <Scale className="w-4 h-4" />
+              Open Property Comparison
+            </Link>
+          </div>
+        </div>
+      </section>
+
       {/* 9. ABOUT AURELIA ESTATES & ACCURACY STANDARD */}
       <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
@@ -782,10 +1072,11 @@ export const HomePage: React.FC = () => {
               Institutional Integrity
             </p>
             <h2 className="mt-3 font-serif text-3xl sm:text-4xl font-normal leading-tight">
-              About AURELIA ESTATES
+              {siteContent.aboutHeading || 'About AURELIA ESTATES'}
             </h2>
             <p className="mt-5 text-sm sm:text-base text-[#525252] leading-relaxed">
-              AURELIA ESTATES was established to bring institutional transparency to Indian residential, commercial, and investment real estate. From Grade-A corporate parks in Indore’s Vijay Nagar and Mumbai’s BKC to private luxury villa enclaves across Bengaluru and Pune, every asset is catalogued with verified source attribution and transparent pricing.
+              {siteContent.aboutBody ||
+                'AURELIA ESTATES was established to bring institutional transparency to Indian residential, commercial, and investment real estate. From Grade-A corporate parks in Indore’s Vijay Nagar and Mumbai’s BKC to private luxury villa enclaves across Bengaluru and Pune, every asset is catalogued with verified source attribution and transparent pricing.'}
             </p>
             <Link
               to="/about"
@@ -820,6 +1111,9 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* MEET OUR DIRECTOR SECTION — ARUN KHANDELWAL */}
+      <MeetDirectorSection tone="light" />
 
       {/* 9B. VERIFIED REAL ESTATE BROKERS OVERVIEW */}
       <section className="bg-[#171717] text-[#F8F6F1] py-20">
@@ -920,57 +1214,132 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 10. CUSTOMER TESTIMONIALS */}
-      <section className="bg-white border-y border-[#E9E7E2] py-20">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
-          <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
-            Client Perspectives
-          </p>
-          <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
-            Trusted Across India
-          </h2>
-
-          <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-7">
-            {CLIENT_TESTIMONIALS.map((t) => (
-              <blockquote
-                key={t.id}
-                className="bg-[#F8F6F1] border border-[#E9E7E2] p-7 flex flex-col justify-between"
-              >
-                <p className="font-serif text-lg leading-relaxed text-[#171717]">
-                  “{t.quote}”
-                </p>
-                <footer className="mt-6 pt-4 border-t border-[#E9E7E2]">
-                  <p className="text-sm font-semibold text-[#171717]">{t.author}</p>
-                  <p className="text-xs text-[#5C5C5C] mt-0.5">{t.role}</p>
-                </footer>
-              </blockquote>
-            ))}
+      {/* 10. PROMOTIONAL OFFERS, CMS TESTIMONIALS & FAQS (Shown strictly when authored in CMS) */}
+      {(siteContent.promotionalOffers || []).some((o) => o.active) && (
+        <section className="bg-[#F8F6F1] border-y border-[#E9E7E2] py-16">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+              Direct Advisory Privileges
+            </p>
+            <h2 className="mt-2 font-serif text-3xl font-normal">
+              Current Client Offers &amp; Developer Mandates
+            </h2>
+            <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-6">
+              {(siteContent.promotionalOffers || [])
+                .filter((o) => o.active)
+                .map((offer) => (
+                  <div key={offer.id} className="bg-white border border-[#C6A66B]/50 p-6 space-y-2">
+                    <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#A6864C]">
+                      {offer.badgeText || 'Advisory Offer'}
+                    </span>
+                    <h3 className="font-serif text-xl text-[#171717]">{offer.title}</h3>
+                    <p className="text-xs text-[#525252] leading-relaxed">{offer.subtitle}</p>
+                    {offer.validUntil && (
+                      <p className="text-[11px] font-mono text-[#737373] pt-2">
+                        Valid until {offer.validUntil}
+                      </p>
+                    )}
+                  </div>
+                ))}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {/* 11. CONTACT & ENQUIRY CTA */}
-      <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20">
+      {(siteContent.testimonials || []).some((t) => t.active !== false) && (
+        <section className="bg-white border-y border-[#E9E7E2] py-20">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+              Verified Client Perspectives
+            </p>
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-normal">
+              Client Testimonials
+            </h2>
+            <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-7">
+              {(siteContent.testimonials || [])
+                .filter((t) => t.active !== false)
+                .map((t) => (
+                  <blockquote
+                    key={t.id}
+                    className="bg-[#F8F6F1] border border-[#E9E7E2] p-7 flex flex-col justify-between"
+                  >
+                    <p className="font-serif text-lg leading-relaxed text-[#171717]">
+                      “{t.quote}”
+                    </p>
+                    <footer className="mt-6 pt-4 border-t border-[#E9E7E2]">
+                      <p className="text-sm font-semibold text-[#171717]">{t.clientName}</p>
+                      <p className="text-xs text-[#5C5C5C] mt-0.5">
+                        {t.clientRole ? `${t.clientRole} · ` : ''}{t.city}
+                      </p>
+                    </footer>
+                  </blockquote>
+                ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {(siteContent.faqs || []).length > 0 && (
+        <section className="bg-white border-b border-[#E9E7E2] py-16">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[#A6864C]">
+              Advisory Clarity
+            </p>
+            <h2 className="mt-2 font-serif text-3xl font-normal">
+              Frequently Asked Questions
+            </h2>
+            <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-6">
+              {(siteContent.faqs || []).map((faq) => (
+                <div key={faq.id} className="bg-[#F8F6F1] border border-[#E9E7E2] p-6 space-y-2">
+                  <h3 className="font-serif text-lg text-[#171717]">{faq.question}</h3>
+                  <p className="text-xs text-[#525252] leading-relaxed">{faq.answer}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 11. OFFICIAL CONTACT & ENQUIRY CTA */}
+      <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-20 space-y-6">
         <div className="bg-[#171717] text-[#F8F6F1] border border-[#C6A66B]/30 p-10 lg:p-16 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-8">
           <div className="max-w-2xl">
             <p className="text-[11px] uppercase tracking-[0.24em] text-[#C6A66B]">
-              Private Client & Corporate Desk
+              {OFFICIAL_DIRECTOR.name} · {OFFICIAL_DIRECTOR.role}
             </p>
             <h2 className="mt-3 font-serif text-3xl sm:text-4xl font-normal">
               Looking to Acquire, Lease, or List an Exceptional Asset?
             </h2>
             <p className="mt-3 text-sm text-[#F8F6F1]/75 leading-relaxed">
-              Connect with our regional directors in Indore, Mumbai, Bengaluru, Pune, Hyderabad, Chennai, and Delhi NCR for confidential due diligence and guided site visits.
+              Connect directly with our Owner &amp; Director on{' '}
+              <a
+                href={OFFICIAL_DIRECTOR.phoneTel}
+                className="font-mono font-semibold text-[#C6A66B] tabular-nums hover:underline"
+              >
+                {OFFICIAL_DIRECTOR.phoneDisplay}
+              </a>{' '}
+              for Indore, Mumbai, Delhi NCR, Pune, Bengaluru, Hyderabad, Ahmedabad, Surat, Kolkata, Goa, Chandigarh, and all Indian real estate categories.
             </p>
           </div>
-          <div className="flex flex-wrap gap-3.5 shrink-0">
-            <Link
-              to="/contact"
+          <div className="flex flex-wrap gap-3 shrink-0">
+            <a
+              href={OFFICIAL_DIRECTOR.phoneTel}
+              className="px-6 py-3.5 bg-[#F8F6F1] text-[#171717] text-sm font-semibold hover:bg-white transition-colors inline-flex items-center gap-2"
+            >
+              <Phone className="w-4 h-4 text-[#A6864C]" />
+              Call {OFFICIAL_DIRECTOR.phoneDisplay}
+            </a>
+            <a
+              href={buildDirectorWhatsAppHref(
+                `Hello Mr. ${OFFICIAL_DIRECTOR.name}, I would like confidential assistance regarding a property on ${OFFICIAL_DIRECTOR.companyName}.`
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
               className="px-6 py-3.5 bg-[#C6A66B] text-[#171717] text-sm font-semibold hover:bg-[#d4b67d] transition-colors inline-flex items-center gap-2"
             >
-              <MapPin className="w-4 h-4" />
-              Speak With Advisory
-            </Link>
+              <MessageCircle className="w-4 h-4" />
+              WhatsApp Now
+            </a>
             <Link
               to="/sell"
               className="px-6 py-3.5 border border-[#F8F6F1]/35 text-[#F8F6F1] text-sm font-medium hover:border-[#C6A66B] hover:text-[#C6A66B] transition-colors"
@@ -979,6 +1348,8 @@ export const HomePage: React.FC = () => {
             </Link>
           </div>
         </div>
+
+        <NationwideDirectorStrip contextLabel="All Property Categories Nationwide" compact />
       </section>
     </main>
   );

@@ -18,7 +18,6 @@ import {
   Star,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { CITY_MARKETS } from '../data/sampleData';
 import {
   buildWhatsAppHref,
   formatINR,
@@ -28,7 +27,7 @@ import {
 import { AgentProfile } from '../types';
 
 export const BrokersPage: React.FC = () => {
-  const { agents, properties, isAdmin } = useApp();
+  const { agents, publicProperties, cities, isAdmin } = useApp();
 
   const [queryText, setQueryText] = useState('');
   const [cityFilter, setCityFilter] = useState('');
@@ -36,8 +35,8 @@ export const BrokersPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const activeProperties = useMemo(
-    () => properties.filter((p) => p.verificationStatus !== 'Expired'),
-    [properties]
+    () => publicProperties.filter((p) => p.verificationStatus !== 'Expired'),
+    [publicProperties]
   );
 
   const brokerTypes = useMemo(() => {
@@ -135,7 +134,7 @@ export const BrokersPage: React.FC = () => {
                   <p className="text-[11px] text-[#F8F6F1]/70">Real Brokers</p>
                 </div>
                 <div>
-                  <p className="font-mono text-2xl tabular-nums text-[#F8F6F1]">12</p>
+                  <p className="font-mono text-2xl tabular-nums text-[#F8F6F1]">{cities.length}</p>
                   <p className="text-[11px] text-[#F8F6F1]/70">Indian Cities</p>
                 </div>
                 <div>
@@ -196,8 +195,8 @@ export const BrokersPage: React.FC = () => {
                 onChange={(e) => setCityFilter(e.target.value)}
                 className="w-full px-3 py-2.5 bg-[#F8F6F1] border border-[#E9E7E2] text-sm focus:outline-none focus:border-[#171717]"
               >
-                <option value="">All 12 Indian Cities</option>
-                {CITY_MARKETS.map((c) => (
+                <option value="">All {cities.length} Indian Cities</option>
+                {cities.map((c) => (
                   <option key={c.slug} value={c.name}>
                     {c.name}, {c.state}
                   </option>
@@ -471,7 +470,7 @@ export const BrokersPage: React.FC = () => {
                       )}
                       <a
                         href={buildWhatsAppHref(
-                          broker.whatsapp || broker.publicPhone || '+919820000000',
+                          broker.whatsapp || broker.publicPhone || '919770015586',
                           `Hello ${broker.brokerageFirm || broker.name}, I found your brokerage overview on AURELIA ESTATES and would like to discuss a property mandate.`
                         )}
                         target="_blank"

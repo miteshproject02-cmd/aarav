@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -9,12 +9,14 @@ import {
   Check,
   Compass,
   ExternalLink,
+  FileText,
   Globe,
   Heart,
   IndianRupee,
   MapPin,
   MessageCircle,
   Phone,
+  PhoneCall,
   Scale,
   ShieldAlert,
   ShieldCheck,
@@ -24,15 +26,23 @@ import { useApp } from '../context/AppContext';
 import { PropertyMap } from '../components/PropertyMap';
 import { PropertyCard } from '../components/PropertyCard';
 import { EMICalculator } from '../components/EMICalculator';
+import { OFFICIAL_DIRECTOR } from '../config/officialContact';
+import { getPropertyDisplayMedia } from '../lib/propertyImages';
 import {
   buildGoogleMapsDirectionsUrl,
-  buildWhatsAppHref,
+  buildPropertyWhatsAppHref,
   formatINR,
   formatPricePerSqFt,
   formatPropertyPricing,
   formatSqFt,
+  getDisplayPropertyId,
   getEffectivePrice,
   getStampDutyRateByCity,
+  isClosedOrUnavailableStatus,
+  isPubliclyHiddenStatus,
+  isVerifiedBadgeEligible,
+  normalizeVerificationStatus,
+  sanitizeUrl,
 } from '../lib/format';
 
 export const PropertyDetailPage: React.FC = () => {
@@ -40,8 +50,9 @@ export const PropertyDetailPage: React.FC = () => {
   const { hash } = useLocation();
   const {
     properties,
+    publicProperties,
+    isAdmin,
     agents,
-    siteContent,
     favorites,
     compareList,
     toggleFavorite,
@@ -53,12 +64,22 @@ export const PropertyDetailPage: React.FC = () => {
     scheduleSiteVisit,
   } = useApp();
 
-  const property = useMemo(() => properties.find((p) => p.id === id), [properties, id]);
+  const property = useMemo(() => {
+    const found = properties.find((p) => p.id === id);
+    if (!found) return undefined;
+    if (!isAdmin && isPubliclyHiddenStatus(found)) return undefined;
+    return found;
+  }, [properties, isAdmin, id]);
 
   const [activeImage, setActiveImage] = useState(0);
   const [sidebarTab, setSidebarTab] = useState<'enquiry' | 'visit'>(
     hash === '#visit' ? 'visit' : 'enquiry'
   );
+  const [enquiryActionIntent, setEnquiryActionIntent] = useState<
+    'details' | 'price' | 'callback' | 'brochure'
+  >('details');
+  const consultantCardRef = useRef<HTMLDivElement>(null);
+  const enquiryFormRef = useRef<HTMLDivElement>(null);
 
   // Enquiry Form
   const [senderName, setSenderName] = useState(userProfile?.name || '');
@@ -80,8 +101,11 @@ export const PropertyDetailPage: React.FC = () => {
     if (property) {
       void recordPropertyVisit(property.id);
       setActiveImage(0);
+      setEnquiryDone(false);
+      setVisitDone(false);
+      setEnquiryActionIntent('details');
       setMessage(
-        `I would like verified availability, current pricing, and documentation details for ${property.title} (${property.locality}, ${property.city}).`
+        `Hello Mr. ${OFFICIAL_DIRECTOR.name}, please share complete details, current pricing, floor plan, documentation, and availability for ${property.title} (${property.locality}, ${property.city}).`
       );
     }
   }, [property?.id]);
@@ -136,7 +160,9 @@ export const PropertyDetailPage: React.FC = () => {
       ? effectivePrice + (property.securityDepositInr || 0)
       : 0;
   const brokerListingCount = advisor
-    ? properties.filter((p) => p.agentId === advisor.id && p.verificationStatus !== 'Expired').length
+    ? properties.filter(
+        (p) => p.agentId === advisor.id && !isClosedOrUnavailableStatus(p.verificationStatus)
+      ).length
     : 0;
   const safeAdvisorWebsite =
     advisor?.website &&
@@ -144,25 +170,68 @@ export const PropertyDetailPage: React.FC = () => {
       ? advisor.website
       : null;
 
-  const directionsUrl = buildGoogleMapsDirectionsUrl(
-    property.address,
-    property.city,
-    property.lat,
-    property.lng,
-    property.coordinatesVerified
-  );
-  const whatsappHref = buildWhatsAppHref(
-    advisor?.whatsapp || siteContent.whatsappNumber,
-    `Hello AURELIA ESTATES, I am enquiring about ${property.title} in ${property.locality}, ${property.city}.`
-  );
+  const safeMapsUrl = sanitizeUrl(property.googleMapsUrl);
+  const safeBrochureUrl = sanitizeUrl(property.brochureUrl);
+  const safeVideoUrls = (property.videoUrls || [])
+    .map((u) => sanitizeUrl(u))
+    .filter((u): u is string => Boolean(u));
+  const directionsUrl =
+    safeMapsUrl ||
+    buildGoogleMapsDirectionsUrl(
+      property.address,
+      property.city,
+      property.lat,
+      property.lng,
+      property.coordinatesVerified
+    );
+  const whatsappHref = buildPropertyWhatsAppHref(property);
+  const propertyId = getDisplayPropertyId(property);
 
-  const verificationLabel = property.verificationStatus || 'Pending';
+  const openDirectorAction = (
+    target: 'consultant' | 'details' | 'price' | 'visit' | 'callback' | 'brochure'
+  ) => {
+    setFormError(null);
+    if (target === 'consultant') {
+      consultantCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (target === 'visit') {
+      setVisitDone(false);
+      setSidebarTab('visit');
+      enquiryFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setEnquiryDone(false);
+    setSidebarTab('enquiry');
+    setEnquiryActionIntent(target);
+    if (target === 'price') {
+      setMessage(
+        `Hello Mr. ${OFFICIAL_DIRECTOR.name}, I would like the exact pricing sheet, payment schedule, negotiation scope, and all-inclusive charges for ${property.title} (ID: ${propertyId}, ${property.locality}, ${property.city}).`
+      );
+    } else if (target === 'callback') {
+      setMessage(
+        `Hello Mr. ${OFFICIAL_DIRECTOR.name}, please arrange a callback regarding ${property.title} (ID: ${propertyId}, ${property.locality}, ${property.city}, listed at ${pricing.primary}).`
+      );
+    } else if (target === 'brochure') {
+      setMessage(
+        `Hello Mr. ${OFFICIAL_DIRECTOR.name}, please share the official Property Brochure, floor plans, RERA documentation, and site layout for ${property.title} (ID: ${propertyId}, ${property.locality}, ${property.city}).`
+      );
+    } else {
+      setMessage(
+        `Hello Mr. ${OFFICIAL_DIRECTOR.name}, please share complete details, current pricing, floor plan, documentation, and availability for ${property.title} (ID: ${propertyId}, ${property.locality}, ${property.city}).`
+      );
+    }
+    enquiryFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
-  const similarProperties = properties
+  const verificationLabel = normalizeVerificationStatus(property.verificationStatus);
+  const isVerifiedListing = isVerifiedBadgeEligible(verificationLabel);
+
+  const similarProperties = publicProperties
     .filter(
       (p) =>
         p.id !== property.id &&
-        p.verificationStatus !== 'Expired' &&
+        !isClosedOrUnavailableStatus(p.verificationStatus) &&
         (p.city === property.city || p.categoryGroup === property.categoryGroup)
     )
     .slice(0, 3);
@@ -283,66 +352,94 @@ export const PropertyDetailPage: React.FC = () => {
       <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-10">
         {/* Left: Visual / Spec Plate & Full Property Details */}
         <div className="lg:col-span-8 space-y-10">
-          {/* Verified Gallery OR Architectural Typographic Specification Plate */}
-          {property.images && property.images.length > 0 ? (
-            <div className="space-y-3">
-              <div className="aspect-[16/10] w-full overflow-hidden bg-[#171717] border border-[#E9E7E2]">
-                <img
-                  src={property.images[activeImage] || property.images[0]}
-                  alt={`${property.title} verified photograph`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              {property.images.length > 1 && (
-                <div className="flex gap-2.5 overflow-x-auto pb-1">
-                  {property.images.map((img, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setActiveImage(idx)}
-                      className={`w-24 h-16 shrink-0 border overflow-hidden ${
-                        activeImage === idx ? 'border-[#C6A66B] ring-1 ring-[#C6A66B]' : 'border-[#E9E7E2] opacity-75'
-                      }`}
-                    >
-                      <img src={img} alt="" className="w-full h-full object-cover" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="bg-[#171717] text-[#F8F6F1] p-8 sm:p-12 border border-[#C6A66B]/40">
-              <div className="border border-[#C6A66B]/45 p-8 sm:p-10">
-                <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono uppercase tracking-[0.2em] text-[#C6A66B]">
-                  <span>
-                    {property.city}
-                    {property.pinCode ? ` · PIN ${property.pinCode}` : ''}
+          {/* Verified Real Building Photo + Spec-Tailored AI Interior Concept Gallery */}
+          {(() => {
+            const media = getPropertyDisplayMedia(property);
+            const activeSlide = media.slides[activeImage] || media.slides[0];
+            const activeIsReal =
+              activeSlide?.kind === 'real-owner' || activeSlide?.kind === 'real-wikimedia';
+            return (
+              <div className="space-y-3">
+                <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#171717] border border-[#E9E7E2]">
+                  <img
+                    src={activeSlide.src}
+                    alt={`${property.title} — ${activeSlide.label}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  <span
+                    className={`absolute bottom-3.5 left-4 max-w-[90%] truncate px-3 py-1 text-[11px] font-mono uppercase tracking-[0.12em] ${
+                      activeIsReal
+                        ? 'bg-emerald-950/90 text-emerald-200 border border-emerald-400/35'
+                        : 'bg-[#171717]/85 text-[#C6A66B]'
+                    }`}
+                  >
+                    {activeSlide.label}
                   </span>
-                  <span>Architectural Specification Plate</span>
                 </div>
-                <p className="mt-8 font-serif text-3xl sm:text-5xl font-normal leading-tight">
-                  {property.buildingName || property.projectName || property.title}
-                </p>
-                {property.developerName && (
-                  <p className="mt-3 text-sm text-[#F8F6F1]/75">
-                    Developer: <span className="text-[#F8F6F1] font-medium">{property.developerName}</span>
-                  </p>
+                {media.slides.length > 1 && (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {media.slides.map((slide, idx) => {
+                      const slideIsReal =
+                        slide.kind === 'real-owner' || slide.kind === 'real-wikimedia';
+                      return (
+                        <button
+                          key={`${slide.src}-${idx}`}
+                          type="button"
+                          onClick={() => setActiveImage(idx)}
+                          className={`relative w-28 h-[4.5rem] shrink-0 border overflow-hidden ${
+                            activeImage === idx
+                              ? 'border-[#C6A66B] ring-1 ring-[#C6A66B]'
+                              : 'border-[#E9E7E2] opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <img
+                            src={slide.src}
+                            alt={slide.label}
+                            className="w-full h-full object-cover"
+                          />
+                          <span
+                            className={`absolute bottom-0 inset-x-0 text-[9px] font-mono uppercase tracking-[0.06em] px-1 py-0.5 truncate text-center ${
+                              slideIsReal
+                                ? 'bg-emerald-950/90 text-emerald-200'
+                                : 'bg-[#171717]/85 text-[#C6A66B]'
+                            }`}
+                          >
+                            {slideIsReal ? 'Real Photo' : 'AI Interior'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-                <p className="mt-4 text-sm text-[#F8F6F1]/70 max-w-2xl leading-relaxed">
-                  {property.address}
-                </p>
-                <div className="mt-8 pt-5 border-t border-white/15 flex flex-wrap items-center justify-between gap-4 text-xs font-mono text-[#F8F6F1]/60">
-                  <span>{property.categoryGroup || 'Real Estate'} / {property.category}</span>
-                  <span>Owner-verified photography pending upload</span>
+                <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#737373]">
+                  <p>
+                    {media.hasVerifiedRealExterior
+                      ? `${media.realPhotoSourceNote} Additional slides show AI interior concepts tailored to workspace/flat specifications.`
+                      : `Slides show AI interior concepts tailored to this listing's size, seating, pantry or storage specifications. Contact ${OFFICIAL_DIRECTOR.name} (${OFFICIAL_DIRECTOR.phoneDisplay}) for site-verified building photos.`}
+                  </p>
+                  {!media.hasVerifiedRealExterior && (
+                    <a
+                      href={media.realPhotoLookupUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-[#A6864C] hover:underline shrink-0"
+                    >
+                      Look Up Real Building Photos
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Title, Address, and Separated Pricing Header */}
           <div className="bg-white border border-[#E9E7E2] p-7 sm:p-8">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#5C5C5C]">
+              <span className="font-mono text-[11px] uppercase tracking-[0.12em] px-2 py-0.5 bg-[#F8F6F1] border border-[#E9E7E2] text-[#171717]">
+                ID: {propertyId}
+              </span>
               <span className="font-semibold text-[#A6864C] uppercase tracking-[0.14em]">
                 {property.listingType === 'buy' ? 'For Sale' : 'For Lease / Rent'}
               </span>
@@ -360,7 +457,10 @@ export const PropertyDetailPage: React.FC = () => {
 
             <p className="mt-2 text-sm text-[#525252] flex items-start gap-2">
               <MapPin className="w-4 h-4 text-[#A6864C] shrink-0 mt-0.5" />
-              <span>{property.address}</span>
+              <span>
+                {property.address}
+                {property.state ? `, ${property.state}` : ''}
+              </span>
             </p>
 
             {/* Strict Separated Price Display */}
@@ -395,6 +495,51 @@ export const PropertyDetailPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Direct Action Triggers (opens / scrolls to Official Director Contact Card & Form) */}
+            <div className="mt-6 pt-5 border-t border-[#E9E7E2] flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => openDirectorAction('consultant')}
+                className="px-4 py-2.5 bg-[#171717] text-[#F8F6F1] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#2a2a2a] transition-colors inline-flex items-center gap-1.5"
+              >
+                <Phone className="w-3.5 h-3.5 text-[#C6A66B]" />
+                Contact Owner
+              </button>
+              <button
+                type="button"
+                onClick={() => openDirectorAction('details')}
+                className="px-4 py-2.5 bg-[#C6A66B] text-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#d5b77d] transition-colors inline-flex items-center gap-1.5"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Enquire Now
+              </button>
+              <button
+                type="button"
+                onClick={() => openDirectorAction('price')}
+                className="px-4 py-2.5 border border-[#171717] bg-white text-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#F8F6F1] transition-colors inline-flex items-center gap-1.5"
+              >
+                <IndianRupee className="w-3.5 h-3.5 text-[#A6864C]" />
+                Request Price
+              </button>
+              <button
+                type="button"
+                onClick={() => openDirectorAction('visit')}
+                className="px-4 py-2.5 border border-[#C6A66B] bg-[#F8F6F1] text-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#C6A66B]/20 transition-colors inline-flex items-center gap-1.5"
+              >
+                <Calendar className="w-3.5 h-3.5 text-[#A6864C]" />
+                Schedule a Visit
+              </button>
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2.5 border border-[#E9E7E2] bg-white text-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:border-[#171717] transition-colors inline-flex items-center gap-1.5 ml-auto"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-[#A6864C]" />
+                WhatsApp Director
+              </a>
+            </div>
+
             {/* Specifications Grid */}
             <div className="mt-8 pt-6 border-t border-[#E9E7E2] grid grid-cols-2 sm:grid-cols-4 gap-5">
               <div>
@@ -426,29 +571,208 @@ export const PropertyDetailPage: React.FC = () => {
               <div>
                 <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">Building / Project</p>
                 <p className="mt-1 text-sm font-semibold">
-                  {property.buildingName || property.projectName || 'Not disclosed'}
+                  {property.buildingName || property.projectName || 'Contact AURELIA ESTATES for complete details'}
                 </p>
               </div>
               <div>
                 <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">Developer</p>
                 <p className="mt-1 text-sm font-semibold">
-                  {property.developerName || 'Not disclosed'}
+                  {property.developerName || 'Contact AURELIA ESTATES for complete details'}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">PIN Code</p>
-                <p className="mt-1 text-sm font-mono tabular-nums font-semibold">
-                  {property.pinCode || 'Not disclosed'}
+                <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">Ownership Type</p>
+                <p className="mt-1 text-sm font-semibold">
+                  {property.ownershipType || 'Freehold / Leasehold (Verify on Request)'}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">Parking</p>
+                <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373]">Parking &amp; Timeline</p>
                 <p className="mt-1 text-sm font-semibold tabular-nums">
                   {property.parkingSpaces > 0 ? `${property.parkingSpaces} Reserved` : 'On request'}
+                  {property.possessionDate ? ` · ${property.possessionDate}` : ''}
                 </p>
               </div>
             </div>
           </div>
+
+          {/* Category-Specific Technical Specifications (Villa / Office / Warehouse / Apartment) */}
+          {(property.villaSpecs || property.officeSpecs || property.warehouseSpecs || property.apartmentSpecs) && (
+            <div className="bg-white border border-[#E9E7E2] p-7 sm:p-8 space-y-5">
+              <div className="pb-4 border-b border-[#E9E7E2]">
+                <p className="text-[11px] uppercase tracking-[0.2em] text-[#A6864C]">
+                  Technical Asset Dossier
+                </p>
+                <h2 className="mt-1 font-serif text-2xl">
+                  {property.category} Specifications
+                </h2>
+              </div>
+
+              {property.warehouseSpecs && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                  {property.warehouseSpecs.totalWarehouseAreaSqFt && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Total Warehouse Area</p>
+                      <p className="mt-1 font-semibold tabular-nums">{formatSqFt(property.warehouseSpecs.totalWarehouseAreaSqFt)}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.availableStorageAreaSqFt && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Available Storage Area</p>
+                      <p className="mt-1 font-semibold tabular-nums">{formatSqFt(property.warehouseSpecs.availableStorageAreaSqFt)}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.clearCeilingHeightFt && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Clear Ceiling Height</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.warehouseSpecs.clearCeilingHeightFt} ft</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.loadingDocks !== undefined && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Loading Docks</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.warehouseSpecs.loadingDocks} Bays</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.truckAccessibility && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Truck Accessibility</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.truckAccessibility}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.floorLoadCapacity && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Floor Load Capacity</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.floorLoadCapacity}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.industrialElectricity && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Industrial Electricity</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.industrialElectricity}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.fireSafety && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Fire Safety</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.fireSafety}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.highwayConnectivity && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Highway Connectivity</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.highwayConnectivity}</p>
+                    </div>
+                  )}
+                  {property.warehouseSpecs.permittedUse && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Permitted Use</p>
+                      <p className="mt-1 font-semibold">{property.warehouseSpecs.permittedUse}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {property.officeSpecs && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                  {property.officeSpecs.floorNumber && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Floor Number</p>
+                      <p className="mt-1 font-semibold">{property.officeSpecs.floorNumber}</p>
+                    </div>
+                  )}
+                  {property.officeSpecs.workstations !== undefined && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Workstations</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.officeSpecs.workstations} Seats</p>
+                    </div>
+                  )}
+                  {property.officeSpecs.directorCabins !== undefined && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Director Cabins</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.officeSpecs.directorCabins}</p>
+                    </div>
+                  )}
+                  {property.officeSpecs.conferenceRooms !== undefined && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Conference Rooms</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.officeSpecs.conferenceRooms}</p>
+                    </div>
+                  )}
+                  {property.officeSpecs.powerBackup && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Power Backup</p>
+                      <p className="mt-1 font-semibold">{property.officeSpecs.powerBackup}</p>
+                    </div>
+                  )}
+                  {property.officeSpecs.liftAndParking && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Lifts &amp; Parking</p>
+                      <p className="mt-1 font-semibold">{property.officeSpecs.liftAndParking}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {property.villaSpecs && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                  {property.villaSpecs.plotSizeSqFt && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Plot Area</p>
+                      <p className="mt-1 font-semibold tabular-nums">{formatSqFt(property.villaSpecs.plotSizeSqFt)}</p>
+                    </div>
+                  )}
+                  {property.villaSpecs.totalFloors && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Floors</p>
+                      <p className="mt-1 font-semibold">{property.villaSpecs.totalFloors} Levels</p>
+                    </div>
+                  )}
+                  {property.villaSpecs.privateParking && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Private Parking</p>
+                      <p className="mt-1 font-semibold">{property.villaSpecs.privateParking}</p>
+                    </div>
+                  )}
+                  {property.villaSpecs.securityFacilities && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Security &amp; Gating</p>
+                      <p className="mt-1 font-semibold">{property.villaSpecs.securityFacilities}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {property.apartmentSpecs && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                  {property.apartmentSpecs.bhkConfig && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">BHK Configuration</p>
+                      <p className="mt-1 font-semibold">{property.apartmentSpecs.bhkConfig}</p>
+                    </div>
+                  )}
+                  {property.apartmentSpecs.floorNumber && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Unit Floor</p>
+                      <p className="mt-1 font-semibold">{property.apartmentSpecs.floorNumber}</p>
+                    </div>
+                  )}
+                  {property.apartmentSpecs.balconies !== undefined && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Balconies</p>
+                      <p className="mt-1 font-semibold tabular-nums">{property.apartmentSpecs.balconies}</p>
+                    </div>
+                  )}
+                  {property.apartmentSpecs.societyMaintenanceNote && (
+                    <div className="p-3.5 bg-[#F8F6F1] border border-[#E9E7E2]">
+                      <p className="text-[10px] uppercase tracking-[0.14em] text-[#737373]">Society Maintenance</p>
+                      <p className="mt-1 font-semibold">{property.apartmentSpecs.societyMaintenanceNote}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Original Price & All-Inclusive Cost Breakdown */}
           <div className="bg-white border border-[#E9E7E2] p-7 sm:p-8 space-y-5">
@@ -616,10 +940,96 @@ export const PropertyDetailPage: React.FC = () => {
             )}
           </div>
 
+          {/* Dedicated Floor Plan, Brochure, Videos & Documentation Section */}
+          <div className="bg-white border border-[#E9E7E2] p-7 sm:p-8 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] uppercase tracking-[0.2em] text-[#A6864C]">
+                  Architectural Layout &amp; Documentation
+                </p>
+                <h2 className="mt-1 font-serif text-2xl">Floor Plan, Brochure &amp; Media</h2>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {safeBrochureUrl && (
+                  <a
+                    href={safeBrochureUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 bg-[#171717] text-[#F8F6F1] text-xs font-semibold uppercase tracking-[0.12em] inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#C6A66B]" />
+                    Open Official Brochure
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openDirectorAction('brochure')}
+                  className="px-4 py-2 border border-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#171717] hover:text-[#F8F6F1] transition-colors"
+                >
+                  Request Brochure &amp; Floor Plan
+                </button>
+              </div>
+            </div>
+            {property.floorPlanUrl ? (
+              <div className="border border-[#E9E7E2] bg-[#F8F6F1] p-4">
+                <img
+                  src={property.floorPlanUrl}
+                  alt={`${property.title} verified floor plan`}
+                  referrerPolicy="no-referrer"
+                  className="w-full max-h-[420px] object-contain mx-auto"
+                />
+              </div>
+            ) : (
+              <p className="text-xs sm:text-sm text-[#5C5C5C]">
+                Verified CAD / developer floor plan sheet available upon request — contact AURELIA ESTATES for complete unit dimensions and layout.
+              </p>
+            )}
+            {(safeVideoUrls.length > 0 || (property.ownershipDocuments || []).length > 0) && (
+              <div className="pt-4 border-t border-[#E9E7E2] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                {safeVideoUrls.length > 0 && (
+                  <div>
+                    <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373] mb-2">
+                      Property Walkthrough Videos
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {safeVideoUrls.map((vUrl, idx) => (
+                        <a
+                          key={vUrl}
+                          href={vUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 bg-[#F8F6F1] border border-[#E9E7E2] hover:border-[#171717] inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3 text-[#A6864C]" />
+                          Video {idx + 1}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {(property.ownershipDocuments || []).length > 0 && (
+                  <div>
+                    <p className="text-[11px] uppercase tracking-[0.14em] text-[#737373] mb-2">
+                      Ownership &amp; Compliance Records On File
+                    </p>
+                    <ul className="space-y-1 text-[#525252]">
+                      {(property.ownershipDocuments || []).map((docName) => (
+                        <li key={docName} className="inline-flex items-center gap-1.5 mr-3">
+                          <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          <span>{docName}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Verification & Source Provenance Card (§20 Accuracy Compliance) */}
           <div className="bg-[#F8F6F1] border border-[#C6A66B]/45 p-6 sm:p-7">
             <div className="flex items-start gap-3">
-              {verificationLabel === 'Verified' ? (
+              {isVerifiedListing ? (
                 <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
               ) : (
                 <ShieldAlert className="w-5 h-5 text-[#A6864C] shrink-0 mt-0.5" />
@@ -629,13 +1039,16 @@ export const PropertyDetailPage: React.FC = () => {
                   Verification Status: {verificationLabel}
                 </p>
                 <p className="mt-1.5 text-xs text-[#525252] leading-relaxed">
-                  {verificationLabel === 'Verified'
+                  {isVerifiedListing
                     ? 'Details and live market availability for this property have been audited by AURELIA ESTATES.'
-                    : 'This record is sourced from a public real estate directory or developer reference. Live unit availability, exact floor plate, and final price require confirmation through our advisory desk.'}
+                    : verificationLabel === 'Project Information Only'
+                      ? 'Listed as an official project research record. Live unit availability, exact floor plate, pricing, and marketing authorisation require confirmation prior to transaction.'
+                      : 'This record is sourced from a verified directory or advisory intake. Live unit availability, exact floor plate, and final transaction pricing are confirmed through our advisory desk.'}
                 </p>
                 <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono text-[#5C5C5C]">
+                  <span>ID: {propertyId}</span>
                   <span>Source: {property.sourceName || 'AURELIA Advisory'}</span>
-                  <span>Last Checked: {property.lastCheckedDate || '2026-12-01'}</span>
+                  <span>Last Checked: {property.lastCheckedDate || '2026-12-17'}</span>
                   {property.sourceUrl && (
                     <a
                       href={property.sourceUrl}
@@ -680,132 +1093,129 @@ export const PropertyDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Advisory Contact, Enquiry & Site Visit Scheduler */}
+        {/* Right: Official Director Consultant Card, Brokerage Overview, Enquiry & Site Visit Scheduler */}
         <aside className="lg:col-span-4 space-y-6">
           <div className="sticky top-24 space-y-6">
-            {/* Full Broker Overview Card */}
-            {advisor && (
-              <div className="bg-[#171717] text-[#F8F6F1] p-6 border border-[#C6A66B]/30 space-y-4">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-[11px] uppercase tracking-[0.2em] text-[#C6A66B]">
-                    {advisor.brokerType || 'RERA Market Advisor'}
-                  </p>
-                  {typeof advisor.rating === 'number' && advisor.rating > 0 && (
-                    <span className="inline-flex items-center gap-1 font-mono text-xs text-[#F8F6F1]">
-                      <Star className="w-3.5 h-3.5 text-[#C6A66B] fill-[#C6A66B]" />
-                      {advisor.rating.toFixed(1)}
-                    </span>
-                  )}
-                </div>
-
+            {/* Official Real Estate Consultant Card — Arun Khandelwal */}
+            <div
+              id="consultant-card"
+              ref={consultantCardRef}
+              className="bg-[#171717] text-[#F8F6F1] p-6 sm:p-7 border border-[#C6A66B]/50 shadow-xl space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3 pb-4 border-b border-white/10">
                 <div>
-                  <h2 className="font-serif text-2xl leading-snug">
-                    {advisor.brokerageFirm || advisor.name}
+                  <p className="text-[11px] uppercase tracking-[0.2em] text-[#C6A66B] font-medium">
+                    {OFFICIAL_DIRECTOR.consultantHeading}
+                  </p>
+                  <h2 className="mt-2 font-serif text-2xl sm:text-3xl font-normal text-[#F8F6F1] leading-tight">
+                    {OFFICIAL_DIRECTOR.name}
                   </h2>
-                  <p className="text-xs text-[#F8F6F1]/70 mt-1">
-                    {advisor.name !== (advisor.brokerageFirm || '')
-                      ? `${advisor.name} · ${advisor.title}`
-                      : advisor.title}
+                  <p className="mt-1 text-xs text-[#F8F6F1]/80">
+                    {OFFICIAL_DIRECTOR.role}
                   </p>
                 </div>
+                <span className="w-11 h-11 shrink-0 border border-[#C6A66B]/60 bg-[#1F1F1F] text-[#C6A66B] font-serif text-sm flex items-center justify-center">
+                  AK
+                </span>
+              </div>
 
-                {advisor.reraNumber && (
-                  <p className="text-[11px] font-mono text-emerald-300 bg-white/5 border border-white/10 px-3 py-2 flex items-start gap-2">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>{advisor.reraNumber}</span>
+              <div className="bg-white/5 border border-white/10 px-4 py-3 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.16em] text-[#C6A66B]">
+                    Official Contact
                   </p>
-                )}
-
-                <div className="grid grid-cols-3 gap-2 border-y border-white/10 py-3 text-center">
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-[#C6A66B] tabular-nums">
-                      {advisor.experienceYears} yrs
-                    </p>
-                    <p className="text-[10px] text-[#F8F6F1]/60">Experience</p>
-                  </div>
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-[#F8F6F1] tabular-nums">
-                      {advisor.dealsClosed
-                        ? `${advisor.dealsClosed.toLocaleString('en-IN')}+`
-                        : 'Verified'}
-                    </p>
-                    <p className="text-[10px] text-[#F8F6F1]/60">Deals Closed</p>
-                  </div>
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-[#F8F6F1] tabular-nums">
-                      {brokerListingCount}
-                    </p>
-                    <p className="text-[10px] text-[#F8F6F1]/60">Mandates</p>
-                  </div>
-                </div>
-
-                <div className="space-y-2 text-xs text-[#F8F6F1]/80">
-                  {advisor.specialty && (
-                    <p className="flex items-start gap-2">
-                      <Briefcase className="w-3.5 h-3.5 text-[#C6A66B] shrink-0 mt-0.5" />
-                      <span>{advisor.specialty}</span>
-                    </p>
-                  )}
-                  {advisor.officeAddress && (
-                    <p className="flex items-start gap-2">
-                      <Building2 className="w-3.5 h-3.5 text-[#C6A66B] shrink-0 mt-0.5" />
-                      <span>{advisor.officeAddress}</span>
-                    </p>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
                   <a
-                    href={`tel:${(advisor.publicPhone || siteContent.contactPhone).replace(/\s+/g, '')}`}
-                    className="py-2.5 px-3 bg-white/10 hover:bg-white/15 text-xs font-medium text-center inline-flex items-center justify-center gap-1.5"
+                    href={OFFICIAL_DIRECTOR.phoneTel}
+                    className="mt-0.5 inline-block font-mono text-base font-semibold text-[#F8F6F1] tabular-nums hover:text-[#C6A66B]"
                   >
-                    <Phone className="w-3.5 h-3.5 text-[#C6A66B]" />
-                    Call Desk
+                    {OFFICIAL_DIRECTOR.phoneDisplay}
+                  </a>
+                </div>
+                <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#F8F6F1]/60">
+                  {property.city} &amp; Pan-India
+                </span>
+              </div>
+
+              <p className="text-xs text-[#F8F6F1]/80 leading-relaxed">
+                {OFFICIAL_DIRECTOR.consultantNote}
+              </p>
+
+              {/* 7 Functional Official Director Actions */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <a
+                    href={OFFICIAL_DIRECTOR.phoneTel}
+                    className="py-2.5 px-3 bg-[#F8F6F1] text-[#171717] hover:bg-white text-xs font-semibold uppercase tracking-[0.1em] text-center inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-[#A6864C]" />
+                    Call Director
                   </a>
                   <a
                     href={whatsappHref}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-2.5 px-3 bg-[#C6A66B] text-[#171717] hover:bg-[#d5b77d] text-xs font-semibold text-center inline-flex items-center justify-center gap-1.5"
+                    className="py-2.5 px-3 bg-[#C6A66B] text-[#171717] hover:bg-[#d5b77d] text-xs font-semibold uppercase tracking-[0.1em] text-center inline-flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp
+                    WhatsApp Director
                   </a>
                 </div>
 
-                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <Link
-                    to={`/properties?broker=${encodeURIComponent(advisor.id)}`}
-                    className="text-[#C6A66B] hover:underline font-medium inline-flex items-center gap-1"
+                <button
+                  type="button"
+                  onClick={() => openDirectorAction('details')}
+                  className="w-full py-2.5 px-3 border border-white/25 bg-white/5 hover:border-[#C6A66B] hover:text-[#C6A66B] text-xs font-medium text-[#F8F6F1] inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#C6A66B]" />
+                  Get Full Property Details
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openDirectorAction('price')}
+                    className="py-2.5 px-2.5 border border-white/20 hover:border-[#C6A66B] text-[11px] font-medium text-[#F8F6F1] inline-flex items-center justify-center gap-1.5 transition-colors"
                   >
-                    Broker&apos;s Listings ({brokerListingCount})
-                    <ArrowRight className="w-3 h-3" />
-                  </Link>
-                  <div className="flex items-center gap-3">
-                    {safeAdvisorWebsite && (
-                      <a
-                        href={safeAdvisorWebsite}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[#F8F6F1]/80 hover:text-[#C6A66B] inline-flex items-center gap-1"
-                      >
-                        <Globe className="w-3 h-3" />
-                        Site
-                      </a>
-                    )}
-                    <Link
-                      to="/brokers"
-                      className="text-[#F8F6F1] hover:text-[#C6A66B] underline"
-                    >
-                      All Brokers
-                    </Link>
-                  </div>
+                    <IndianRupee className="w-3.5 h-3.5 text-[#C6A66B]" />
+                    Request Exact Price
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDirectorAction('visit')}
+                    className="py-2.5 px-2.5 border border-white/20 hover:border-[#C6A66B] text-[11px] font-medium text-[#F8F6F1] inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-[#C6A66B]" />
+                    Schedule Site Visit
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openDirectorAction('callback')}
+                    className="py-2.5 px-2.5 border border-white/20 hover:border-[#C6A66B] text-[11px] font-medium text-[#F8F6F1] inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <PhoneCall className="w-3.5 h-3.5 text-[#C6A66B]" />
+                    Request Callback
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDirectorAction('brochure')}
+                    className="py-2.5 px-2.5 border border-white/20 hover:border-[#C6A66B] text-[11px] font-medium text-[#F8F6F1] inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#C6A66B]" />
+                    Request Property Brochure
+                  </button>
                 </div>
               </div>
-            )}
+
+              <p className="pt-3 border-t border-white/10 text-[10px] text-[#F8F6F1]/60 leading-relaxed">
+                {OFFICIAL_DIRECTOR.advisoryDisclosure}
+              </p>
+            </div>
 
             {/* Enquiry & Site Visit Tabs */}
-            <div className="bg-white border border-[#E9E7E2]">
+            <div id="visit" ref={enquiryFormRef} className="bg-white border border-[#E9E7E2]">
               <div className="grid grid-cols-2 border-b border-[#E9E7E2]">
                 <button
                   type="button"
@@ -819,7 +1229,13 @@ export const PropertyDetailPage: React.FC = () => {
                       : 'bg-[#F8F6F1] text-[#525252] hover:text-[#171717]'
                   }`}
                 >
-                  Send Enquiry
+                  {enquiryActionIntent === 'callback'
+                    ? 'Request Callback'
+                    : enquiryActionIntent === 'price'
+                      ? 'Request Exact Price'
+                      : enquiryActionIntent === 'brochure'
+                        ? 'Request Brochure'
+                        : 'Get Full Details'}
                 </button>
                 <button
                   type="button"
@@ -925,7 +1341,15 @@ export const PropertyDetailPage: React.FC = () => {
                         disabled={submittingEnquiry}
                         className="w-full py-3 bg-[#171717] text-[#F8F6F1] text-xs font-semibold uppercase tracking-[0.16em] hover:bg-[#2a2a2a] disabled:opacity-50"
                       >
-                        {submittingEnquiry ? 'Submitting...' : 'Request Verified Dossier'}
+                        {submittingEnquiry
+                          ? 'Submitting...'
+                          : enquiryActionIntent === 'callback'
+                            ? 'Request Callback from Arun Khandelwal'
+                            : enquiryActionIntent === 'price'
+                              ? 'Request Exact Official Pricing'
+                              : enquiryActionIntent === 'brochure'
+                                ? 'Request Official Property Brochure'
+                                : 'Get Full Property Details'}
                       </button>
                     </form>
                   )
@@ -1033,6 +1457,85 @@ export const PropertyDetailPage: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {/* Listing Brokerage Partner Overview (uses Official Contact Desk) */}
+            {advisor && (
+              <div className="bg-white border border-[#E9E7E2] p-6 space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-[11px] uppercase tracking-[0.2em] text-[#A6864C]">
+                    {advisor.brokerType || 'RERA Market Partner'}
+                  </p>
+                  {typeof advisor.rating === 'number' && advisor.rating > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono text-xs text-[#171717]">
+                      <Star className="w-3.5 h-3.5 text-[#C6A66B] fill-[#C6A66B]" />
+                      {advisor.rating.toFixed(1)}
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <h3 className="font-serif text-xl leading-snug text-[#171717]">
+                    {advisor.brokerageFirm || advisor.name}
+                  </h3>
+                  <p className="text-xs text-[#5C5C5C] mt-0.5">
+                    {advisor.name !== (advisor.brokerageFirm || '')
+                      ? `${advisor.name} · ${advisor.title}`
+                      : advisor.title}
+                  </p>
+                </div>
+
+                {advisor.reraNumber && (
+                  <p className="text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-start gap-2">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{advisor.reraNumber}</span>
+                  </p>
+                )}
+
+                <div className="space-y-1.5 text-xs text-[#525252]">
+                  {advisor.specialty && (
+                    <p className="flex items-start gap-2">
+                      <Briefcase className="w-3.5 h-3.5 text-[#A6864C] shrink-0 mt-0.5" />
+                      <span>{advisor.specialty}</span>
+                    </p>
+                  )}
+                  {advisor.officeAddress && (
+                    <p className="flex items-start gap-2">
+                      <Building2 className="w-3.5 h-3.5 text-[#A6864C] shrink-0 mt-0.5" />
+                      <span>{advisor.officeAddress}</span>
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-[#E9E7E2] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <Link
+                    to={`/properties?broker=${encodeURIComponent(advisor.id)}`}
+                    className="text-[#A6864C] hover:underline font-medium inline-flex items-center gap-1"
+                  >
+                    Broker&apos;s Listings ({brokerListingCount})
+                    <ArrowRight className="w-3 h-3" />
+                  </Link>
+                  <div className="flex items-center gap-3">
+                    {safeAdvisorWebsite && (
+                      <a
+                        href={safeAdvisorWebsite}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#5C5C5C] hover:text-[#A6864C] inline-flex items-center gap-1"
+                      >
+                        <Globe className="w-3 h-3" />
+                        Site
+                      </a>
+                    )}
+                    <Link
+                      to="/brokers"
+                      className="text-[#171717] hover:text-[#A6864C] underline"
+                    >
+                      All Brokers
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </aside>
       </div>

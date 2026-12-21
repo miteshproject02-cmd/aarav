@@ -7,7 +7,7 @@ import { BrandMark } from '../components/BrandMark';
 export const AuthPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { firebaseUser, signInWithGoogle, signInWithEmail, registerWithEmail } = useApp();
+  const { firebaseUser, isAdmin, signInWithGoogle, signInWithEmail, registerWithEmail } = useApp();
 
   const [mode, setMode] = useState<'login' | 'register'>(
     location.pathname === '/register' ? 'register' : 'login'
@@ -27,16 +27,15 @@ export const AuthPage: React.FC = () => {
 
   useEffect(() => {
     if (firebaseUser && firebaseUser.emailVerified) {
-      navigate('/account', { replace: true });
+      navigate(isAdmin ? '/admin/dashboard' : '/account', { replace: true });
     }
-  }, [firebaseUser, navigate]);
+  }, [firebaseUser, isAdmin, navigate]);
 
   const handleGoogle = async () => {
     setError(null);
     setBusy(true);
     try {
       await signInWithGoogle();
-      navigate('/account');
     } catch (err) {
       setError(
         err instanceof Error
@@ -246,12 +245,20 @@ export const AuthPage: React.FC = () => {
             </button>
           </form>
 
-          <p className="text-xs text-[#666666] text-center">
-            Looking to list an estate?{' '}
-            <Link to="/sell" className="text-[#A6864C] font-medium hover:underline">
-              Visit Sell With Us
-            </Link>
-          </p>
+          <div className="space-y-2 text-xs text-[#666666] text-center">
+            <p>
+              Looking to list an estate?{' '}
+              <Link to="/sell" className="text-[#A6864C] font-medium hover:underline">
+                Visit Sell With Us
+              </Link>
+            </p>
+            <p>
+              Owner or authorized staff?{' '}
+              <Link to="/admin/login" className="text-[#171717] font-semibold hover:underline">
+                Open Admin Panel Login
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>

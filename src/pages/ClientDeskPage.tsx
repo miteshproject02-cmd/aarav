@@ -18,19 +18,20 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { NationwideDirectorStrip } from '../components/NationwideDirectorStrip';
 import {
   ALL_PROPERTY_CATEGORIES,
-  CITY_MARKETS,
   PROPERTY_CATEGORY_GROUPS,
 } from '../data/sampleData';
 import {
   formatBudgetRange,
+  formatINR,
   formatPropertyPricing,
   formatTimestamp,
-  matchPropertiesForRequirement,
   OFFICE_BRANCHES,
   RENT_BUDGET_STEPS,
   SALE_BUDGET_STEPS,
+  scorePropertiesForRequirement,
 } from '../lib/format';
 import {
   CategoryGroup,
@@ -96,7 +97,8 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
     userProfile,
     isAdmin,
     isAgent,
-    properties,
+    publicProperties: properties,
+    cities,
     agents,
     publicRequirements,
     officeDeskFeed,
@@ -131,7 +133,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
   const [reqCategory, setReqCategory] = useState('3 BHK Apartments');
   const [reqMinBudget, setReqMinBudget] = useState('5000000');
   const [reqMaxBudget, setReqMaxBudget] = useState('25000000');
-  const [reqMinArea, setReqMinArea] = useState('1500');
+  const [reqMinArea, setReqMinArea] = useState('');
   const [reqBedrooms, setReqBedrooms] = useState('3');
   const [reqTimeline, setReqTimeline] = useState('Within 30 Days');
   const [reqFinancing, setReqFinancing] = useState('Home Loan Pre-Approved');
@@ -187,14 +189,62 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
 
   const budgetSteps = reqListingType === 'rent' ? RENT_BUDGET_STEPS : SALE_BUDGET_STEPS;
 
+  const liveFormMatches = useMemo(() => {
+    const isPlot = reqCategory.toLowerCase().includes('plot') || reqCategory.toLowerCase().includes('land');
+    return scorePropertiesForRequirement(
+      {
+        listingType: reqListingType,
+        city: reqCity,
+        localities: reqLocalities,
+        categoryGroup: reqCategoryGroup,
+        category: reqCategory,
+        minBudgetInr: Number(reqMinBudget) || 0,
+        maxBudgetInr: Number(reqMaxBudget) || 0,
+        minAreaSqFt: Number(reqMinArea) || 0,
+        bedrooms: reqCategoryGroup === 'Residential' && !isPlot ? Number(reqBedrooms) || 0 : 0,
+      },
+      properties
+    );
+  }, [
+    reqListingType,
+    reqCity,
+    reqLocalities,
+    reqCategoryGroup,
+    reqCategory,
+    reqMinBudget,
+    reqMaxBudget,
+    reqMinArea,
+    reqBedrooms,
+    properties,
+  ]);
+
+  const agentsById = useMemo(() => {
+    const map = new Map<string, (typeof agents)[number]>();
+    for (const a of agents) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [agents]);
+
   const handleReqModeSwitch = (mode: ListingType) => {
     setReqListingType(mode);
     if (mode === 'rent') {
       setReqMinBudget('25000');
-      setReqMaxBudget('250000');
+      setReqMaxBudget('500000');
     } else {
       setReqMinBudget('5000000');
       setReqMaxBudget('25000000');
+    }
+  };
+
+  const syncBedroomsForCategory = (cat: string) => {
+    const m = cat.match(/^(\d)\s*BHK/i);
+    if (m) {
+      setReqBedrooms(m[1]);
+    } else if (cat.toLowerCase().includes('plot') || cat.toLowerCase().includes('land')) {
+      setReqBedrooms('0');
+    } else if (cat.toLowerCase().includes('villa') || cat.toLowerCase().includes('bungalow')) {
+      setReqBedrooms('4');
     }
   };
 
@@ -203,7 +253,16 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
     const list = PROPERTY_CATEGORY_GROUPS[group];
     if (list && list.length > 0) {
       setReqCategory(list[0]);
+      syncBedroomsForCategory(list[0]);
     }
+    if (group !== 'Residential') {
+      setReqBedrooms('0');
+    }
+  };
+
+  const handleCategoryChange = (cat: string) => {
+    setReqCategory(cat);
+    syncBedroomsForCategory(cat);
   };
 
   const handleSubmitRequirement = async (e: React.FormEvent) => {
@@ -214,6 +273,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
       setReqError('Please sign in with Google above to publish your live requirement.');
       return;
     }
+    const isPlot = reqCategory.toLowerCase().includes('plot') || reqCategory.toLowerCase().includes('land');
     setSubmittingReq(true);
     try {
       const created = await submitClientRequirement({
@@ -228,7 +288,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
         minBudgetInr: Number(reqMinBudget) || 0,
         maxBudgetInr: Number(reqMaxBudget) || 0,
         minAreaSqFt: Number(reqMinArea) || 0,
-        bedrooms: reqCategoryGroup === 'Residential' ? Number(reqBedrooms) || 0 : 0,
+        bedrooms: reqCategoryGroup === 'Residential' && !isPlot ? Number(reqBedrooms) || 0 : 0,
         timeline: reqTimeline,
         financingMode: reqFinancing,
         sourceChannel: isAgent || isAdmin ? reqSource : 'Website',
@@ -236,7 +296,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
         publishToBoard: reqPublish,
       });
       setReqSuccessCode(created.referenceCode);
-      setReqLocalities('');
+      setExpandedMatchId(created.id);
       setReqNotes('');
     } catch (err) {
       setReqError(err instanceof Error ? err.message : 'Unable to submit requirement.');
@@ -490,7 +550,11 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
       </section>
 
       {/* MAIN CONTENT */}
-      <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-10">
+      <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-10 space-y-8">
+        <NationwideDirectorStrip
+          contextLabel="Client Requirements, Enquiries & Office Desk"
+          compact
+        />
         {activeTab === 'requirements' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* LEFT: POST LIVE CLIENT REQUIREMENT FORM */}
@@ -571,7 +635,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                       onChange={(e) => setReqCity(e.target.value)}
                       className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm"
                     >
-                      {CITY_MARKETS.map((c) => (
+                      {cities.map((c) => (
                         <option key={c.slug} value={c.name}>
                           {c.name}
                         </option>
@@ -612,7 +676,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                     </label>
                     <select
                       value={reqCategory}
-                      onChange={(e) => setReqCategory(e.target.value)}
+                      onChange={(e) => handleCategoryChange(e.target.value)}
                       className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm"
                     >
                       {(PROPERTY_CATEGORY_GROUPS[reqCategoryGroup] || ALL_PROPERTY_CATEGORIES).map(
@@ -653,6 +717,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                       onChange={(e) => setReqMaxBudget(e.target.value)}
                       className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm font-mono"
                     >
+                      <option value="0">Any / Flexible</option>
                       {budgetSteps.map((s) => (
                         <option key={s.value} value={s.value}>
                           {s.label}
@@ -672,6 +737,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                       min={0}
                       value={reqMinArea}
                       onChange={(e) => setReqMinArea(e.target.value)}
+                      placeholder="Flexible"
                       className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm font-mono"
                     />
                   </div>
@@ -685,6 +751,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                         onChange={(e) => setReqBedrooms(e.target.value)}
                         className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm"
                       >
+                        <option value="0">Any Configuration</option>
                         <option value="1">1+ BHK</option>
                         <option value="2">2+ BHK</option>
                         <option value="3">3+ BHK</option>
@@ -832,8 +899,100 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
               </form>
             </div>
 
-            {/* RIGHT: LIVE CLIENT REQUIREMENTS FEED */}
+            {/* RIGHT: INSTANT MATCHED PROPERTIES + LIVE CLIENT REQUIREMENTS FEED */}
             <div className="lg:col-span-7 space-y-5">
+              {/* LIVE INSTANT PROPERTY FINDER FOR THE ACTIVE REQUIREMENT */}
+              <section className="bg-[#171717] text-[#F8F6F1] border border-[#C6A66B]/40 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#C6A66B] inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {reqSuccessCode
+                        ? `Matched Inventory for Requirement ${reqSuccessCode}`
+                        : 'Live Property Matcher'}
+                    </p>
+                    <h2 className="mt-1 font-serif text-2xl font-normal">
+                      {liveFormMatches.length}{' '}
+                      {liveFormMatches.length === 1 ? 'Property' : 'Properties'} Found for{' '}
+                      {reqCategory} in {reqCity}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#F8F6F1]/70">
+                      Automatically ranked by city, buy/rent mode, category, locality, budget, and area as you enter your requirement.
+                    </p>
+                  </div>
+                  <Link
+                    to={`/${reqListingType}?city=${encodeURIComponent(reqCity)}&categoryGroup=${encodeURIComponent(reqCategoryGroup)}`}
+                    className="px-3.5 py-2 bg-[#C6A66B] text-[#171717] text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#d6b87e] inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    Open Marketplace
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                {liveFormMatches.length === 0 ? (
+                  <div className="p-4 border border-white/15 bg-white/5 text-xs text-[#F8F6F1]/80">
+                    No properties match this exact combination yet. Publish your requirement on the left and our regional brokers will source off-market options.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {liveFormMatches.slice(0, 5).map(({ property: p, matchTier, reasons }) => {
+                      const pr = formatPropertyPricing(p);
+                      const broker = agentsById.get(p.agentId);
+                      return (
+                        <Link
+                          key={p.id}
+                          to={`/property/${p.id}`}
+                          className="block p-3.5 bg-white/5 border border-white/15 hover:border-[#C6A66B] transition-colors"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                <span
+                                  className={`px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] ${
+                                    matchTier === 'Exact Match'
+                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                      : matchTier === 'Close Match'
+                                        ? 'bg-[#C6A66B]/20 text-[#C6A66B] border border-[#C6A66B]/40'
+                                        : 'bg-white/10 text-[#F8F6F1]/75 border border-white/15'
+                                  }`}
+                                >
+                                  {matchTier}
+                                </span>
+                                {reasons.map((r) => (
+                                  <span
+                                    key={r}
+                                    className="px-1.5 py-0.5 bg-white/10 text-[10px] text-[#F8F6F1]/80"
+                                  >
+                                    {r}
+                                  </span>
+                                ))}
+                              </div>
+                              <p className="font-serif text-lg text-[#F8F6F1] leading-snug">
+                                {p.title}
+                              </p>
+                              <p className="text-xs text-[#F8F6F1]/70 mt-0.5">
+                                {p.locality}, {p.city} · {p.category}
+                                {broker ? ` · Broker: ${broker.brokerageFirm || broker.name}` : ''}
+                              </p>
+                            </div>
+                            <div className="text-left sm:text-right shrink-0">
+                              <p className="font-mono text-sm font-semibold text-[#C6A66B] tabular-nums">
+                                {pr.primary}
+                              </p>
+                              {p.originalPriceInr && p.originalPriceInr > 0 && (
+                                <p className="font-mono text-[10px] text-[#F8F6F1]/60 tabular-nums">
+                                  Orig: {formatINR(p.originalPriceInr, p.listingType)}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
               {/* Filter Bar */}
               <div className="bg-white border border-[#E9E7E2] p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
                 <div className="relative flex-1">
@@ -852,8 +1011,8 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                     onChange={(e) => setReqCityFilter(e.target.value)}
                     className="px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-xs"
                   >
-                    <option value="">All 12 Cities</option>
-                    {CITY_MARKETS.map((c) => (
+                    <option value="">All {cities.length} Cities</option>
+                    {cities.map((c) => (
                       <option key={c.slug} value={c.name}>
                         {c.name}
                       </option>
@@ -880,7 +1039,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                 </div>
               </div>
 
-              {/* Signed-In Client's Own Requirements */}
+              {/* Signed-In Client's Own Requirements (with instant matched properties) */}
               {firebaseUser && !isAdmin && !isAgent && userRequirements.length > 0 && (
                 <div className="bg-white border border-[#C6A66B]/60 p-5 space-y-3">
                   <div className="flex items-center justify-between">
@@ -892,22 +1051,66 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                     </Link>
                   </div>
                   <div className="divide-y divide-[#E9E7E2]">
-                    {userRequirements.map((req) => (
-                      <div key={req.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="font-mono text-xs text-[#A6864C]">
-                            {req.referenceCode} · {req.listingType.toUpperCase()} · {req.city}
-                          </p>
-                          <p className="font-serif text-lg">
-                            {req.category} — {req.localities}
-                          </p>
-                          <p className="text-xs text-[#5C5C5C]">
-                            Budget: {formatBudgetRange(req.minBudgetInr, req.maxBudgetInr, req.listingType)} · Advisor: {req.assignedAgentName}
-                          </p>
+                    {userRequirements.map((req) => {
+                      const scored = scorePropertiesForRequirement(req, properties);
+                      const isExpanded = expandedMatchId === req.id;
+                      return (
+                        <div key={req.id} className="py-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="font-mono text-xs text-[#A6864C]">
+                                {req.referenceCode} · {req.listingType.toUpperCase()} · {req.city}
+                              </p>
+                              <p className="font-serif text-lg">
+                                {req.category} — {req.localities}
+                              </p>
+                              <p className="text-xs text-[#5C5C5C]">
+                                Budget: {formatBudgetRange(req.minBudgetInr, req.maxBudgetInr, req.listingType)} · Advisor: {req.assignedAgentName}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedMatchId(isExpanded ? null : req.id)}
+                                className="px-3 py-1.5 bg-[#171717] text-[#F8F6F1] text-xs font-medium inline-flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3 h-3 text-[#C6A66B]" />
+                                {isExpanded ? 'Hide Matches' : `${scored.length} Matches`}
+                              </button>
+                              {renderRequirementStatusBadge(req.status)}
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="space-y-2 pt-2 border-t border-[#E9E7E2]">
+                              {scored.slice(0, 5).map(({ property: p, matchTier, reasons }) => {
+                                const pr = formatPropertyPricing(p);
+                                return (
+                                  <Link
+                                    key={p.id}
+                                    to={`/property/${p.id}`}
+                                    className="p-3 bg-[#F8F6F1] border border-[#E9E7E2] hover:border-[#171717] flex items-center justify-between gap-3 text-xs"
+                                  >
+                                    <div>
+                                      <p className="font-mono text-[10px] text-[#A6864C] uppercase">
+                                        {matchTier} · {reasons.join(' · ')}
+                                      </p>
+                                      <p className="font-medium text-[#171717] mt-0.5">{p.title}</p>
+                                      <p className="text-[#5C5C5C]">
+                                        {p.locality}, {p.city} · {p.category}
+                                      </p>
+                                    </div>
+                                    <span className="font-mono font-semibold text-[#171717] shrink-0">
+                                      {pr.primary}
+                                    </span>
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                        {renderRequirementStatusBadge(req.status)}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -925,7 +1128,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                     </div>
                   ) : (
                     visibleStaffRequirements.map((req: ClientRequirement) => {
-                      const matches = matchPropertiesForRequirement(req, properties);
+                      const matches = scorePropertiesForRequirement(req, properties);
                       const isExpanded = expandedMatchId === req.id;
                       return (
                         <article
@@ -1023,7 +1226,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                                   No exact catalog matches in {req.city} yet — consider sourcing off-market inventory or importing listings.
                                 </p>
                               ) : (
-                                matches.slice(0, 4).map((p) => {
+                                matches.slice(0, 6).map(({ property: p, matchTier, reasons }) => {
                                   const pr = formatPropertyPricing(p);
                                   return (
                                     <Link
@@ -1032,14 +1235,24 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                                       className="p-3 bg-[#F8F6F1] border border-[#E9E7E2] hover:border-[#171717] flex items-center justify-between gap-3 text-xs"
                                     >
                                       <div>
-                                        <p className="font-medium text-[#171717]">{p.title}</p>
+                                        <p className="font-mono text-[10px] uppercase text-[#A6864C]">
+                                          {matchTier} · {reasons.join(' · ')}
+                                        </p>
+                                        <p className="font-medium text-[#171717] mt-0.5">{p.title}</p>
                                         <p className="text-[#5C5C5C]">
                                           {p.locality}, {p.city} · {p.category}
                                         </p>
                                       </div>
-                                      <span className="font-mono font-semibold text-[#171717] shrink-0">
-                                        {pr.primary}
-                                      </span>
+                                      <div className="text-right shrink-0">
+                                        <span className="font-mono font-semibold text-[#171717]">
+                                          {pr.primary}
+                                        </span>
+                                        {p.originalPriceInr && p.originalPriceInr > 0 && (
+                                          <p className="font-mono text-[10px] text-[#737373]">
+                                            Orig: {formatINR(p.originalPriceInr, p.listingType)}
+                                          </p>
+                                        )}
+                                      </div>
                                     </Link>
                                   );
                                 })
@@ -1063,7 +1276,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                     </div>
                   ) : (
                     visiblePublicRequirements.map((req) => {
-                      const matches = matchPropertiesForRequirement(req, properties);
+                      const matches = scorePropertiesForRequirement(req, properties);
                       const isExpanded = expandedMatchId === req.id;
                       return (
                         <article
@@ -1130,10 +1343,10 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                             <div className="pt-3 border-t border-[#E9E7E2] space-y-2">
                               {matches.length === 0 ? (
                                 <p className="text-xs text-[#5C5C5C]">
-                                  No exact catalog matches yet — property owners can list directly via Sell Property.
+                                  Related options are sourced through our advisory desk — submit a property via Sell Property to connect with this requirement.
                                 </p>
                               ) : (
-                                matches.slice(0, 4).map((p) => {
+                                matches.slice(0, 6).map(({ property: p, matchTier, reasons }) => {
                                   const pr = formatPropertyPricing(p);
                                   return (
                                     <Link
@@ -1142,12 +1355,22 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                                       className="p-3 bg-[#F8F6F1] border border-[#E9E7E2] hover:border-[#171717] flex items-center justify-between gap-3 text-xs"
                                     >
                                       <div>
-                                        <p className="font-medium text-[#171717]">{p.title}</p>
+                                        <p className="font-mono text-[10px] uppercase text-[#A6864C]">
+                                          {matchTier} · {reasons.join(' · ')}
+                                        </p>
+                                        <p className="font-medium text-[#171717] mt-0.5">{p.title}</p>
                                         <p className="text-[#5C5C5C]">
-                                          {p.locality}, {p.city}
+                                          {p.locality}, {p.city} · {p.category}
                                         </p>
                                       </div>
-                                      <span className="font-mono font-semibold shrink-0">{pr.primary}</span>
+                                      <div className="text-right shrink-0">
+                                        <span className="font-mono font-semibold">{pr.primary}</span>
+                                        {p.originalPriceInr && p.originalPriceInr > 0 && (
+                                          <p className="font-mono text-[10px] text-[#737373]">
+                                            Orig: {formatINR(p.originalPriceInr, p.listingType)}
+                                          </p>
+                                        )}
+                                      </div>
                                     </Link>
                                   );
                                 })
@@ -1328,7 +1551,7 @@ export const ClientDeskPage: React.FC<ClientDeskPageProps> = ({
                       onChange={(e) => setVisPrefCity(e.target.value)}
                       className="w-full px-3 py-2 bg-[#F8F6F1] border border-[#E9E7E2] text-sm"
                     >
-                      {CITY_MARKETS.map((c) => (
+                      {cities.map((c) => (
                         <option key={c.slug} value={c.name}>
                           {c.name}
                         </option>

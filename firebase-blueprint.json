@@ -1,6 +1,6 @@
 {
   "projectName": "AURELIA ESTATES",
-  "description": "Pan-India luxury residential, commercial, and investment real estate discovery and verification platform across 12 Indian cities.",
+  "description": "Pan-India luxury residential, commercial, warehouse, and investment real estate discovery and verification platform across 16 Indian cities.",
   "entities": {
     "UserProfile": {
       "description": "Authenticated client, agent, or administrator profile",
@@ -46,16 +46,20 @@
       "description": "Real estate listing with separated sale/rent pricing, original market price breakdown, developer/building metadata, source provenance, and verification workflow",
       "properties": {
         "id": { "type": "string" },
+        "propertyCode": { "type": "string" },
         "title": { "type": "string" },
         "city": { "type": "string" },
+        "state": { "type": "string" },
         "citySlug": { "type": "string" },
         "locality": { "type": "string" },
         "address": { "type": "string" },
         "pinCode": { "type": "string" },
+        "googleMapsUrl": { "type": "string" },
         "buildingName": { "type": "string" },
         "projectName": { "type": "string" },
         "developerName": { "type": "string" },
         "listingType": { "type": "string", "enum": ["buy", "rent"] },
+        "ownershipType": { "type": "string" },
         "categoryGroup": { "type": "string", "enum": ["Residential", "Commercial", "Investment"] },
         "category": { "type": "string" },
         "priceInr": { "type": "number" },
@@ -70,14 +74,47 @@
         "builtUpAreaSqFt": { "type": "number" },
         "furnishing": { "type": "string" },
         "possessionStatus": { "type": "string" },
+        "possessionDate": { "type": "string" },
         "reraNumber": { "type": "string" },
+        "ownershipDocuments": { "type": "array", "items": { "type": "string" } },
         "nearbyLandmarks": { "type": "array", "items": { "type": "string" } },
         "sourceName": { "type": "string" },
         "sourceUrl": { "type": "string" },
+        "verificationEvidence": { "type": "string" },
         "lastCheckedDate": { "type": "string" },
-        "verificationStatus": { "type": "string", "enum": ["Pending", "Verified", "Needs Rechecking", "Expired"] },
+        "verificationStatus": {
+          "type": "string",
+          "enum": [
+            "Draft",
+            "Verification Pending",
+            "Verified",
+            "Published",
+            "Available",
+            "Reserved",
+            "Sold",
+            "Rented",
+            "Unavailable",
+            "Archived",
+            "Verified Listing",
+            "Availability Confirmed",
+            "Price on Request",
+            "Project Information Only",
+            "Currently Unavailable",
+            "Pending",
+            "Needs Rechecking",
+            "Expired"
+          ]
+        },
         "coordinatesVerified": { "type": "boolean" },
-        "images": { "type": "array", "items": { "type": "string" } }
+        "images": { "type": "array", "items": { "type": "string" } },
+        "imageLabels": { "type": "array", "items": { "type": "string" } },
+        "videoUrls": { "type": "array", "items": { "type": "string" } },
+        "brochureUrl": { "type": "string" },
+        "floorPlanUrl": { "type": "string" },
+        "villaSpecs": { "type": "object" },
+        "officeSpecs": { "type": "object" },
+        "warehouseSpecs": { "type": "object" },
+        "apartmentSpecs": { "type": "object" }
       }
     },
     "SiteVisit": {
@@ -95,7 +132,11 @@
         "visitorPhone": { "type": "string" },
         "visitDate": { "type": "string" },
         "visitTimeSlot": { "type": "string" },
+        "meetingLocation": { "type": "string" },
         "notes": { "type": "string" },
+        "customerFeedback": { "type": "string" },
+        "confirmationSentAt": { "type": "string" },
+        "confirmationChannel": { "type": "string" },
         "status": { "type": "string", "enum": ["Requested", "Confirmed", "Completed", "Cancelled"] }
       }
     },
@@ -106,7 +147,29 @@
         "propertyId": { "type": "string" },
         "propertyTitle": { "type": "string" },
         "previousStatus": { "type": "string" },
-        "newStatus": { "type": "string", "enum": ["Pending", "Verified", "Needs Rechecking", "Expired"] },
+        "newStatus": {
+          "type": "string",
+          "enum": [
+            "Draft",
+            "Verification Pending",
+            "Verified",
+            "Published",
+            "Available",
+            "Reserved",
+            "Sold",
+            "Rented",
+            "Unavailable",
+            "Archived",
+            "Verified Listing",
+            "Availability Confirmed",
+            "Price on Request",
+            "Project Information Only",
+            "Currently Unavailable",
+            "Pending",
+            "Needs Rechecking",
+            "Expired"
+          ]
+        },
         "sourceName": { "type": "string" },
         "sourceUrl": { "type": "string" },
         "notes": { "type": "string" },
@@ -115,10 +178,10 @@
       }
     },
     "DirectoryEntity": {
-      "description": "Admin-managed City, Building, Project, or Developer catalog entry",
+      "description": "Admin-managed City, Locality, Building, Project, or Developer catalog entry",
       "properties": {
         "id": { "type": "string" },
-        "entityType": { "type": "string", "enum": ["city", "building", "project", "developer"] },
+        "entityType": { "type": "string", "enum": ["city", "locality", "building", "project", "developer"] },
         "name": { "type": "string" },
         "city": { "type": "string" },
         "citySlug": { "type": "string" },
@@ -223,6 +286,98 @@
         "scheduledTime": { "type": "string" },
         "status": { "type": "string", "enum": ["Scheduled", "Checked In", "In Meeting", "Completed", "No Show", "Cancelled"] }
       }
+    },
+    "StaffMember": {
+      "description": "Verified staff or Super Admin member with role-based access control",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "designation": { "type": "string" },
+        "staffRole": { "type": "string", "enum": ["Super Admin", "Property Manager", "Sales Executive", "Accountant", "Content Manager"] },
+        "active": { "type": "boolean" },
+        "invitedByUid": { "type": "string" },
+        "invitedByEmail": { "type": "string" },
+        "inviteId": { "type": "string" },
+        "mfaEnabled": { "type": "boolean" }
+      }
+    },
+    "StaffInvite": {
+      "description": "Invitation-based staff onboarding record created exclusively by Super Admin",
+      "properties": {
+        "id": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "designation": { "type": "string" },
+        "staffRole": { "type": "string", "enum": ["Super Admin", "Property Manager", "Sales Executive", "Accountant", "Content Manager"] },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Revoked", "Expired"] },
+        "invitedByUid": { "type": "string" },
+        "invitedByEmail": { "type": "string" },
+        "acceptedUid": { "type": "string" },
+        "expiresAt": { "type": "string" }
+      }
+    },
+    "CrmLead": {
+      "description": "Private CRM client lead and deal stage record",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "preferredCity": { "type": "string" },
+        "interestedPropertyId": { "type": "string" },
+        "interestedPropertyTitle": { "type": "string" },
+        "propertyCategory": { "type": "string" },
+        "budgetInr": { "type": "number" },
+        "requirementType": { "type": "string", "enum": ["buy", "rent"] },
+        "enquiryDate": { "type": "string" },
+        "followUpDate": { "type": "string" },
+        "stage": { "type": "string", "enum": ["New Lead", "Contacted", "Interested", "Site Visit", "Negotiation", "Deal Closed"] },
+        "notes": { "type": "string" },
+        "assignedStaffUid": { "type": "string" },
+        "assignedStaffName": { "type": "string" },
+        "sourceEnquiryId": { "type": "string" }
+      }
+    },
+    "FinancialTransaction": {
+      "description": "Sales, rental agreement, booking, commission, and business expense ledger entry",
+      "properties": {
+        "id": { "type": "string" },
+        "transactionType": { "type": "string", "enum": ["Property Sale", "Rental Agreement", "Booking Amount", "Commission", "Business Expense"] },
+        "propertyId": { "type": "string" },
+        "propertyTitle": { "type": "string" },
+        "city": { "type": "string" },
+        "clientName": { "type": "string" },
+        "dealValueInr": { "type": "number" },
+        "commissionRatePct": { "type": "number" },
+        "commissionAmountInr": { "type": "number" },
+        "bookingAmountInr": { "type": "number" },
+        "paidAmountInr": { "type": "number" },
+        "pendingAmountInr": { "type": "number" },
+        "expenseAmountInr": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["Paid", "Pending", "Partial", "Refunded"] },
+        "transactionDate": { "type": "string" },
+        "agreementPeriod": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "recordedByName": { "type": "string" }
+      }
+    },
+    "AuditLogEntry": {
+      "description": "Immutable administrative activity audit record",
+      "properties": {
+        "id": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -237,8 +392,13 @@
     "officeVisitors/{visitorId}": { "schema": "OfficeVisitor", "description": "Private real-time office walk-in and appointment register" },
     "officeDeskFeed/{visitorId}": { "schema": "OfficeDeskEntry", "description": "Zero-PII live office desk visitor queue" },
     "verificationRecords/{recordId}": { "schema": "VerificationRecord", "description": "Admin verification audit trail" },
-    "directoryEntities/{entityId}": { "schema": "DirectoryEntity", "description": "Cities, buildings, projects, and developers directory" },
-    "siteContent/{docId}": { "schema": "SiteContent", "description": "Editable platform configuration" },
-    "admins/{userId}": { "schema": "AdminRecord", "description": "Admin role registry" }
+    "directoryEntities/{entityId}": { "schema": "DirectoryEntity", "description": "Cities, localities, buildings, projects, and developers directory" },
+    "siteContent/{docId}": { "schema": "SiteContent", "description": "Editable platform CMS configuration" },
+    "admins/{userId}": { "schema": "AdminRecord", "description": "Legacy Super Admin registry" },
+    "staffMembers/{userId}": { "schema": "StaffMember", "description": "RBAC Staff and Super Admin registry" },
+    "staffInvites/{inviteId}": { "schema": "StaffInvite", "description": "Invitation-based staff onboarding records" },
+    "crmLeads/{leadId}": { "schema": "CrmLead", "description": "Private CRM pipeline and follow-ups" },
+    "financialTransactions/{txId}": { "schema": "FinancialTransaction", "description": "Restricted sales, rentals, commissions, and P&L ledger" },
+    "auditLogs/{logId}": { "schema": "AuditLogEntry", "description": "Immutable administrative activity logs" }
   }
 }
